@@ -1407,21 +1407,21 @@ const UNPAVED_TRAIL_RGB = [0.52, 0.43, 0.31]; // [terrain-roads] dirt trails (ro
 
 // Widened vertical separation between road classes to prevent Z-fighting at all altitudes
 const ROAD_Y_BIAS = {
-  footway: 0.28,
-  cycleway: 0.31,
-  pedestrian: 0.34,
-  service: 0.38,
-  residential: 0.43,
-  tertiary_link: 0.48,
-  tertiary: 0.52,
-  secondary_link: 0.57,
-  secondary: 0.62,
-  primary_link: 0.68,
-  primary: 0.74,
-  trunk_link: 0.80,
-  trunk: 0.86,
-  motorway_link: 0.83,
-  motorway: 0.92,
+  footway: 0.17,
+  cycleway: 0.19,
+  pedestrian: 0.21,
+  service: 0.23,
+  residential: 0.26,
+  tertiary_link: 0.29,
+  tertiary: 0.32,
+  secondary_link: 0.35,
+  secondary: 0.38,
+  primary_link: 0.41,
+  primary: 0.44,
+  trunk_link: 0.47,
+  trunk: 0.50,
+  motorway_link: 0.49,
+  motorway: 0.53,
 };
 
 function parseCssHexColor(str, fallbackRgb) {
@@ -2643,7 +2643,7 @@ function buildRoadsAndBridges(
       for (let k = 0; k < hs.length; k++) wayHash = Math.imul(wayHash ^ hs.charCodeAt(k), 16777619);
       wayHash >>>= 0;
     }
-    const wayMicroBias = ((wayHash % 997) / 997.0) * 0.14;
+    const wayMicroBias = ((wayHash % 997) / 997.0) * 0.05;
     const yBias = (ROAD_Y_BIAS[cls] || 0.43) + wayMicroBias;
     const baseRgb = r[11] ? UNPAVED_TRAIL_RGB : ROAD_COLORS[cls] || [0.30, 0.32, 0.36]; // [terrain-roads]
     const nPts = flat.length / 3;
@@ -2849,8 +2849,8 @@ function buildRoadsAndBridges(
         Math.max(
           getBeijingTerrainElevation(ox + cx, oz + cz),
           getChunkTerrainMeshElevation(ox + cx, oz + cz) + 0.35,
-          getChunkTerrainMeshElevation(ox + lx, oz + lz) + 0.35,
-          getChunkTerrainMeshElevation(ox + rx, oz + rz) + 0.35
+          getChunkTerrainMeshElevation(ox + lx, oz + lz) + 0.20,
+          getChunkTerrainMeshElevation(ox + rx, oz + rz) + 0.20
         );
 
       for (let sStep = 0; sStep < subSteps; sStep++) {
@@ -2973,14 +2973,16 @@ function buildRoadsAndBridges(
           const swCol = [0.55, 0.57, 0.61];
           const swMx = (lx1 + lx2 + rx1 + rx2) * 0.25, swMz = (lz1 + lz2 + rz1 + rz2) * 0.25;
           const swHalfRoad = Math.hypot(lx1 - rx1, lz1 - rz1) * 0.5 + swW * 0.5;
-          // Left sidewalk strip
+          // Left sidewalk strip (outer edge clamped above local terrain mesh so sloped hills never bury it)
           if (!sidewalkOverCycleway(swMx + nx * swHalfRoad, swMz + nz * swHalfRoad, dx, dz, swW * 0.5)) {
+          const swOL1 = Math.max(swY1, getChunkTerrainMeshElevation(ox + lx1 + nx * swW, oz + lz1 + nz * swW) + 0.14);
+          const swOL2 = Math.max(swY2, getChunkTerrainMeshElevation(ox + lx2 + nx * swW, oz + lz2 + nz * swW) + 0.14);
           rPos.push(
-            lx1 + nx * swW, swY1, lz1 + nz * swW,
+            lx1 + nx * swW, swOL1, lz1 + nz * swW,
             lx2, swY2, lz2,
             lx1, swY1, lz1,
-            lx1 + nx * swW, swY1, lz1 + nz * swW,
-            lx2 + nx * swW, swY2, lz2 + nz * swW,
+            lx1 + nx * swW, swOL1, lz1 + nz * swW,
+            lx2 + nx * swW, swOL2, lz2 + nz * swW,
             lx2, swY2, lz2
           );
           for (let k = 0; k < 6; k++) rCol.push(swCol[0], swCol[1], swCol[2]);
@@ -2989,13 +2991,15 @@ function buildRoadsAndBridges(
           }
           // Right sidewalk strip
           if (!sidewalkOverCycleway(swMx - nx * swHalfRoad, swMz - nz * swHalfRoad, dx, dz, swW * 0.5)) {
+          const swOR1 = Math.max(swY1, getChunkTerrainMeshElevation(ox + rx1 - nx * swW, oz + rz1 - nz * swW) + 0.14);
+          const swOR2 = Math.max(swY2, getChunkTerrainMeshElevation(ox + rx2 - nx * swW, oz + rz2 - nz * swW) + 0.14);
           rPos.push(
             rx1, swY1, rz1,
-            rx2 - nx * swW, swY2, rz2 - nz * swW,
-            rx1 - nx * swW, swY1, rz1 - nz * swW,
+            rx2 - nx * swW, swOR2, rz2 - nz * swW,
+            rx1 - nx * swW, swOR1, rz1 - nz * swW,
             rx1, swY1, rz1,
             rx2, swY2, rz2,
-            rx2 - nx * swW, swY2, rz2 - nz * swW
+            rx2 - nx * swW, swOR2, rz2 - nz * swW
           );
           for (let k = 0; k < 6; k++) rCol.push(swCol[0], swCol[1], swCol[2]);
           const so = -1 - swW, a0 = subAccumDist, a1 = subAccumDist + segLen; // [street-props]

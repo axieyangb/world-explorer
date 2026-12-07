@@ -21,8 +21,8 @@ const GANTRY_CLS = new Set(['motorway', 'trunk', 'primary']);
 
 // Mirrors ROAD_Y_BIAS in chunk_builder.js (fallback surface height when no segment is found)
 const Y_BIAS = {
-  service: 0.38, residential: 0.43, tertiary_link: 0.48, tertiary: 0.52, secondary_link: 0.57, secondary: 0.62,
-  primary_link: 0.68, primary: 0.74, trunk_link: 0.8, trunk: 0.86, motorway_link: 0.83, motorway: 0.92,
+  service: 0.23, residential: 0.26, tertiary_link: 0.29, tertiary: 0.32, secondary_link: 0.35, secondary: 0.38,
+  primary_link: 0.41, primary: 0.44, trunk_link: 0.47, trunk: 0.50, motorway_link: 0.49, motorway: 0.53,
 };
 
 // Road-surface decal atlas cell indices (4x4 grid on 2048x2048 CanvasTexture in street_furniture.js)
@@ -429,8 +429,8 @@ export function computeStreetFeatures(root, data, ox, oz, worldOrigin, mats, isP
   const chunkNamedRoads = [];
   const seenWayNames = new Set();
   for (const r of (data.roads || [])) {
-    const [wid, rCls, rName, , , , , , , , flat] = r;
-    if (rCls === 'footway' || rCls === 'pedestrian' || rCls === 'steps' || rCls === 'cycleway' || rCls === 'service') continue;
+    const [wid, rCls, rName, , , , , , rTunnel, , flat] = r;
+    if (rTunnel || rCls === 'footway' || rCls === 'pedestrian' || rCls === 'steps' || rCls === 'cycleway' || rCls === 'service') continue;
     const nm = cleanOsmName(rName);
     if (nm && flat && flat.length >= 6 && !seenWayNames.has(`${wid}:${nm}`)) {
       seenWayNames.add(`${wid}:${nm}`);
@@ -461,6 +461,7 @@ export function computeStreetFeatures(root, data, ox, oz, worldOrigin, mats, isP
 
   for (let i = 0; i < segsW.length; i++) {
     const s = segsW[i];
+    if (s.tunnel) continue;
     const x1 = s.x1 - ox, z1 = s.z1 - oz, x2 = s.x2 - ox, z2 = s.z2 - oz;
     const len = Math.hypot(x2 - x1, z2 - z1);
     if (len < 0.05) continue;
@@ -502,7 +503,7 @@ export function computeStreetFeatures(root, data, ox, oz, worldOrigin, mats, isP
       }
     }
     if (best !== null) return best;
-    const micro = ((((id * 2654435761) >>> 0) % 997) / 997.0) * 0.14;
+    const micro = ((((id * 2654435761) >>> 0) % 997) / 997.0) * 0.05;
     return getBeijingTerrainElevation(ox + x, oz + z) + (Y_BIAS[cls] || 0.43) + micro + 0.06;
   };
 

@@ -507,7 +507,7 @@ class WorldExplorerApp {
     this._demGen = 0;
     try {
       const isHttp = window.location.protocol === "http:" || window.location.protocol === "https:";
-      const workerUrl = window.__CHUNK_WORKER_BLOB_URL__ || (isHttp ? "src/chunk_worker.js?v=20261125_r3" : null);
+      const workerUrl = window.__CHUNK_WORKER_BLOB_URL__ || (isHttp ? "src/chunk_worker.js?v=20261207_r1" : null);
       if (!workerUrl) return;
       const opts = window.__CHUNK_WORKER_BLOB_URL__ ? undefined : { type: "module" };
       for (let i = 0; i < CHUNK_WORKERS; i++) {
@@ -529,10 +529,7 @@ class WorldExplorerApp {
     if (msg.type === "demReady") {
       this.workerReady = true;
       if (msg.gen === this._demGen) slot.demGen = msg.gen;
-      if (this._onWorkerDemReady) {
-        this._onWorkerDemReady();
-        this._onWorkerDemReady = null;
-      }
+      if (this._onWorkerDemReady) this._onWorkerDemReady();
       return;
     }
     if (msg.type === "chunkBuilt" || msg.type === "chunkError") {
@@ -1077,11 +1074,11 @@ class WorldExplorerApp {
         const chunk = this.loadedChunks.get(`${cx + dx},${cz + dz}`);
         if (!chunk || !chunk.userData.roadSegments) continue;
         for (const s of chunk.userData.roadSegments) {
+          if (s.tunnel) continue;
           if (isDriveMode ? nonCar.has(s.cls) : (s.cls === "footway" || s.cls === "steps" || s.cls === "cycleway")) continue;
-          if (isDriveMode && s.tunnel) continue;
           const mx = (s.x1 + s.x2) * 0.5;
           const mz = (s.z1 + s.z2) * 0.5;
-          const pen = isDriveMode && (s.cls === "service" || s.cls === "living_street") ? 45 : 0;
+          const pen = (isDriveMode && (s.cls === "service" || s.cls === "living_street") ? 45 : 0) + (s.bridge ? 25 : 0);
           const d = Math.hypot(mx - targetX, mz - targetZ) + pen;
           if (d < bestScore) {
             bestScore = d;
@@ -1110,7 +1107,7 @@ class WorldExplorerApp {
       if (this.mode !== "helicopter") {
         this.pos.set(
           (bestS.x1 + bestS.x2) * 0.5,
-          (bestS.y1 + bestS.y2) * 0.5 + 0.2,
+          (bestS.y1 + bestS.y2) * 0.5 + 0.03,
           (bestS.z1 + bestS.z2) * 0.5
         );
         const roadYaw = Math.atan2(bestS.x2 - bestS.x1, bestS.z2 - bestS.z1);

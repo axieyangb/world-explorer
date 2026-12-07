@@ -58,12 +58,12 @@ export function roadGridTransfer(g, transferSet) {
  */
 export function sampleRoadSurfaceIndexed(app, wx, wy, wz) {
   const [cx, cz] = app.worldToChunk(wx, wz);
-  let bestSeg = null, bestScore = Infinity, bestY = 0;
+  let bestSeg = null, bestScore = Infinity, bestY = 0, bestDist = 0, bestHW = 0;
   let nc = 0;
-  const cand = _cand;
+  const cand = _cand, candDist = _candDist, candHW = _candHW;
   for (let dx = -1; dx <= 1; dx++) {
     for (let dz = -1; dz <= 1; dz++) {
-      const chunk = app.loadedChunks.get(`${cx + dx},${cz + dz}`);
+      const chunk = app.loadedChunks.get((cx + dx) + "," + (cz + dz));
       const ud = chunk && chunk.userData;
       if (!ud || !ud.roadSegments) continue;
       let g = ud.roadGrid;
@@ -89,25 +89,35 @@ export function sampleRoadSurfaceIndexed(app, wx, wy, wz) {
         if (distH > captureHalfWidth(s)) continue;
         const segY = s.y1 + (s.y2 - s.y1) * t;
         const signedDy = segY - wy;
-        // Multi-level underpass vs. overpass physical law: never snap an entity on the lower road
-        // up onto an overhead bridge deck (> 2.2m above wy); stay on bridge if wy >= segY - 2.6m.
-        if (s.bridge ? (signedDy > 2.2 || signedDy < -3.6) : (Math.abs(signedDy) > 3.6)) continue;
+        // Multi-level underpass vs. overpass physical law: never snap an entity on a lower road
+        // up onto an overhead bridge deck or elevated ramp (> 2.0m above wy).
+        if (signedDy > 2.0 || signedDy < -3.6) continue;
         const dy = Math.abs(signedDy);
-        cand[nc++] = segY;
+        const hw = (s.width || 6.0) * 0.5;
+        if (nc < cand.length) {
+          cand[nc] = segY; candDist[nc] = distH; candHW[nc] = hw; nc++;
+        }
         const score = distH + dy * 2.5;
-        if (score < bestScore) { bestScore = score; bestSeg = s; bestY = segY; }
+        if (score < bestScore) { bestScore = score; bestSeg = s; bestY = segY; bestDist = distH; bestHW = hw; }
       }
     }
   }
   if (!bestSeg) return bridgeGapFallback(app, wx, wy, wz, cx, cz);
   let surfaceY = bestY;
   for (let i = 0; i < nc; i++) {
-    if (Math.abs(cand[i] - bestY) <= 1.2 && cand[i] > surfaceY) surfaceY = cand[i];
+    // Only promote from segments whose actual carriageway overlaps (wx, wz) (e.g. intersections),
+    // never from an adjacent parallel street or ramp meters away.
+    if (candDist[i] <= candHW[i] + 0.45 && Math.abs(cand[i] - bestY) <= 0.65 && cand[i] > surfaceY) {
+      surfaceY = cand[i];
+    }
   }
+  const onSidewalk = bestDist > bestHW + 0.15;
   if (bestSeg.deck && bestSeg.ref) bestSeg = bestSeg.ref; // report the real road (name/layer) for HUD
-  return { y: surfaceY + 0.07, seg: bestSeg };
+  return { y: surfaceY + (onSidewalk ? 0.05 : 0.02), seg: bestSeg };
 }
 const _cand = new Float64Array(4096);
+const _candDist = new Float64Array(4096);
+const _candHW = new Float64Array(4096);
 
 const GAP_REACH = 16.0; // metres beyond a bridge way's edge
 /**

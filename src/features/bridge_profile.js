@@ -131,11 +131,13 @@ export function computeRoadLiftProfiles(roads, railways, ox, oz, terrainAt, worl
         const ddx = Math.abs(nodeX[c] - x), ddz = Math.abs(nodeZ[c] - z);
         if (ddx > SNAP || ddz > SNAP) continue;
         const k = nodeKind[c];
+        const kb = (k & 9) !== 0, kg = (k & 6) !== 0, nb = (kind & 9) !== 0;
+        // Never merge an interior bridge vertex with a ground vertex even on exact MVT coordinate collisions
+        if (((kind & 1) && kg) || ((k & 1) && !nb)) continue;
         const exact = ddx < 0.05 && ddz < 0.05;
         if (!exact) {
           // near-miss merges stay within bridges or within ground roads (plus end-to-end): a bridge vertex that happens
           // to sit within 0.3 m of a street below it must not pull that street up onto the deck
-          const kb = (k & 9) !== 0, kg = (k & 6) !== 0, nb = (kind & 9) !== 0;
           const sameSide = nb ? kb : kg;
           const endToEnd = (kind & 12) && (k & 12);
           if (!sameSide && !endToEnd) continue;
@@ -273,7 +275,7 @@ export function computeRoadLiftProfiles(roads, railways, ox, oz, terrainAt, worl
       let base = meshY(terrainAt, p[0], p[1]);
       for (let i = 0; i < 8; i++) { const a = (i / 8) * Math.PI * 2; base = Math.min(base, meshY(terrainAt, p[0] + Math.cos(a) * gr, p[1] + Math.sin(a) * gr)); }
       // chunk_builder draws roads at lift + ROAD_Y_BIAS (trunk 0.86 + 0..0.14 micro bias): pin so the drawn deck lands on the model's
-      const y = (Number.isFinite(base) ? base : 0) - 0.93;
+      const y = (Number.isFinite(base) ? base : 0) - 0.525;
       const h = (l.heading || 0) * Math.PI / 180, c = Math.cos(h), sn = Math.sin(h);
       for (let r = 0; r < roads.length; r++) {
         const ids = wayNodes[r]; if (!ids || !roads[r][7]) continue;

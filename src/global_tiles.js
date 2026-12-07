@@ -1775,8 +1775,8 @@ export async function fetchGlobalChunkData(cx, cz, worldOrigin) {
 export async function fetchGlobalDem(centerLat, centerLon) {
   const origin = computeWorldOrigin(centerLat, centerLon);
   const { mPerDegLat, mPerDegLon, isBeijing } = origin;
-  const gridSize = 201;
-  const stepM = 200.0;
+  const gridSize = 401;
+  const stepM = 100.0;
   const minWorld = -20000.0;
 
   if (typeof OffscreenCanvas === "undefined" && typeof document === "undefined") {
@@ -1851,40 +1851,159 @@ export async function fetchGlobalDem(centerLat, centerLon) {
     return Math.max(0.0, elev);
   };
 
-  // Use minimum ASL within ~6 km so coastal cities/islands (e.g. Alcatraz, Golden Gate) keep 0.0m sea-level baseline
-  let baseAslM = sampleRawAsl(centerLat, centerLon);
-  for (let dLat = -0.05; dLat <= 0.05; dLat += 0.025) {
-    for (let dLon = -0.06; dLon <= 0.06; dLon += 0.03) {
-      baseAslM = Math.min(baseAslM, sampleRawAsl(centerLat + dLat, centerLon + dLon));
+  // Sample 50 m resolution raw Terrarium grid (801x801) to separate bare-earth LiDAR from urban SRTM DSM spikes.
+  const fineN = 801;
+  const fineStep = 50.0;
+  const rawFine = new Float32Array(fineN * fineN);
+  const fracFine = new Uint8Array(fineN * fineN);
+  for (let iz = 0; iz < fineN; iz++) {
+    const wz = minWorld + iz * fineStep;
+    const lat = centerLat - wz / mPerDegLat;
+    const rowOff = iz * fineN;
+    for (let ix = 0; ix < fineN; ix++) {
+      const wx = minWorld + ix * fineStep;
+      const lon = centerLon + wx / mPerDegLon;
+      const e = sampleRawAsl(lat, lon);
+      rawFine[rowOff + ix] = e;
+      if (e > 0.5 && Math.abs(e - Math.round(e)) > 0.02) fracFine[rowOff + ix] = 1;
     }
   }
+
+  // O(N) separable 1D sliding-window morphological min/max/blur on the 50 m grid
+  const morph1d = (src, r, isMax) => {
+    const tmp = new Float32Array(fineN * fineN);
+    const out = new Float32Array(fineN * fineN);
+    const dqIdx = new Int32Array(fineN);
+    const dqVal = new Float32Array(fineN);
+    for (let z = 0; z < fineN; z++) {
+      const off = z * fineN;
+      let head = 0, tail = 0;
+      for (let x = 0; x < fineN + r; x++) {
+        if (x < fineN) {
+          const v = src[off + x];
+          while (tail > head && (isMax ? dqVal[tail - 1] <= v : dqVal[tail - 1] >= v)) tail--;
+          dqIdx[tail] = x; dqVal[tail] = v; tail++;
+        }
+        const outX = x - r;
+        if (outX >= 0) {
+          while (head < tail && dqIdx[head] < outX - r) head++;
+          tmp[off + outX] = dqVal[head];
+        }
+      }
+    }
+    for (let x = 0; x < fineN; x++) {
+      let head = 0, tail = 0;
+      for (let z = 0; z < fineN + r; z++) {
+        if (z < fineN) {
+          const v = tmp[z * fineN + x];
+          while (tail > head && (isMax ? dqVal[tail - 1] <= v : dqVal[tail - 1] >= v)) tail--;
+          dqIdx[tail] = z; dqVal[tail] = v; tail++;
+        }
+        const outZ = z - r;
+        if (outZ >= 0) {
+          while (head < tail && dqIdx[head] < outZ - r) head++;
+          out[outZ * fineN + x] = dqVal[head];
+        }
+      }
+    }
+    return out;
+  };
+  const blur1d = (src, r) => {
+    const tmp = new Float32Array(fineN * fineN);
+    const out = new Float32Array(fineN * fineN);
+    for (let z = 0; z < fineN; z++) {
+      const off = z * fineN;
+      let acc = 0, cnt = 0;
+      for (let x = 0; x <= r; x++) { acc += src[off + x]; cnt++; }
+      for (let x = 0; x < fineN; x++) {
+        tmp[off + x] = acc / cnt;
+        if (x + r + 1 < fineN) { acc += src[off + x + r + 1]; cnt++; }
+        if (x - r >= 0) { acc -= src[off + x - r]; cnt--; }
+      }
+    }
+    for (let x = 0; x < fineN; x++) {
+      let acc = 0, cnt = 0;
+      for (let z = 0; z <= r; z++) { acc += tmp[z * fineN + x]; cnt++; }
+      for (let z = 0; z < fineN; z++) {
+        out[z * fineN + x] = acc / cnt;
+        if (z + r + 1 < fineN) { acc += tmp[(z + r + 1) * fineN + x]; cnt++; }
+        if (z - r >= 0) { acc -= tmp[(z - r) * fineN + x]; cnt--; }
+      }
+    }
+    return out;
+  };
+
+  // Fill 1-pixel SRTM radar shadow pits (+-50m closing), strip urban building DSM spikes (+-350m opening), then smooth
+  const closed = morph1d(morph1d(rawFine, 1, true), 1, false);
+  const opened = morph1d(morph1d(closed, 7, false), 7, true);
+  const bareEarth = blur1d(opened, 2);
+
+  // Detect per-point whether Terrarium tile has sub-meter bare-earth LiDAR precision or 1m-quantized SRTM DSM spikes
+  const localFracRatio = (iz, ix) => {
+    let land = 0, frac = 0;
+    const z0 = Math.max(0, iz - 2), z1 = Math.min(fineN - 1, iz + 2);
+    const x0 = Math.max(0, ix - 2), x1 = Math.min(fineN - 1, ix + 2);
+    for (let z = z0; z <= z1; z++) {
+      const off = z * fineN;
+      for (let x = x0; x <= x1; x++) {
+        if (rawFine[off + x] > 0.5) {
+          land++;
+          if (fracFine[off + x]) frac++;
+        }
+      }
+    }
+    return land > 0 ? frac / land : 1.0;
+  };
+
+  const filteredFine = new Float32Array(fineN * fineN);
+  const isBareLidar = new Uint8Array(gridSize * gridSize);
+  for (let iz = 0; iz < fineN; iz++) {
+    const off = iz * fineN;
+    for (let ix = 0; ix < fineN; ix++) {
+      const fr = localFracRatio(iz, ix);
+      const t = fr <= 0.25 ? 0.0 : fr >= 0.45 ? 1.0 : (fr - 0.25) / 0.20;
+      const sm = t * t * (3.0 - 2.0 * t);
+      filteredFine[off + ix] = bareEarth[off + ix] + (rawFine[off + ix] - bareEarth[off + ix]) * sm;
+      if ((iz & 1) === 0 && (ix & 1) === 0 && fr >= 0.35) {
+        isBareLidar[(iz >> 1) * gridSize + (ix >> 1)] = 1;
+      }
+    }
+  }
+
+  // Use minimum filtered ASL within ~6 km so coastal cities/islands keep 0.0m sea-level baseline
+  let baseAslM = filteredFine[400 * fineN + 400];
+  const centerIdx0 = Math.max(0, 400 - 120), centerIdx1 = Math.min(fineN - 1, 400 + 120);
+  for (let iz = centerIdx0; iz <= centerIdx1; iz += 4) {
+    const off = iz * fineN;
+    for (let ix = centerIdx0; ix <= centerIdx1; ix += 4) {
+      if (filteredFine[off + ix] < baseAslM) baseAslM = filteredFine[off + ix];
+    }
+  }
+
   const elevations = new Array(gridSize * gridSize);
   let ptr = 0;
   for (let iz = 0; iz < gridSize; iz++) {
-    const wz = minWorld + iz * stepM;
-    const lat = centerLat - wz / mPerDegLat;
+    const off = (iz * 2) * fineN;
     for (let ix = 0; ix < gridSize; ix++) {
-      const wx = minWorld + ix * stepM;
-      const lon = centerLon + wx / mPerDegLon;
-      const rel = sampleRawAsl(lat, lon) - baseAslM;
+      const rel = filteredFine[off + ix * 2] - baseAslM;
       elevations[ptr++] = Math.round(Math.max(-2.0, rel) * 10) / 10;
     }
   }
 
-  // Max-preserving summits: point-sampling at 200 m shaves narrow peaks (e.g. Matterhorn, Corcovado). At each grid
-  // node that is a local maximum, keep the highest raw DEM sample within its +-100 m cell instead.
+  // Max-preserving summits for bare-earth LiDAR regions or real alpine peaks (>= 180m) so narrow summits stay crisp
+  // without amplifying <180m SRTM skyscraper/urban DSM noise.
   const raw = elevations.slice();
   for (let iz = 1; iz < gridSize - 1; iz++) {
     for (let ix = 1; ix < gridSize - 1; ix++) {
       const i = iz * gridSize + ix, e = raw[i];
-      if (e < 30) continue;
+      if (e < 30 || (!isBareLidar[i] && e < 180)) continue;
       let isMax = true;
       for (let dz = -1; dz <= 1 && isMax; dz++) for (let dx = -1; dx <= 1; dx++) if ((dx || dz) && raw[i + dz * gridSize + dx] > e) { isMax = false; break; }
       if (!isMax) continue;
       const wz = minWorld + iz * stepM, wx = minWorld + ix * stepM;
       let m = e;
-      for (let sz = -100; sz <= 100; sz += 20) {
-        for (let sx = -100; sx <= 100; sx += 20) {
+      for (let sz = -50; sz <= 50; sz += 20) {
+        for (let sx = -50; sx <= 50; sx += 20) {
           m = Math.max(m, sampleRawAsl(centerLat - (wz + sz) / mPerDegLat, centerLon + (wx + sx) / mPerDegLon) - baseAslM);
         }
       }
