@@ -331,11 +331,28 @@ float rdJoint(vec2 p, vec2 cell, float w, vec2 fwp) {
   vec2 j = (1.0 - smoothstep(vec2(0.0), ww, e)) * (w / ww);
   return max(j.x, j.y);
 }
+vec2 rdRainRing(vec2 p, float time, float speed) {
+  vec2 cell = floor(p);
+  vec2 f = fract(p) - 0.5;
+  float h = atmoHash(cell);
+  float phase = time * speed + h;
+  float cycle = floor(phase);
+  float t = fract(phase);
+  vec2 center = (vec2(atmoHash(cell + cycle * 7.13 + 13.7), atmoHash(cell + cycle * 11.37 + 29.3)) - 0.5) * 0.42;
+  vec2 dvec = f - center;
+  float r = length(dvec);
+  float ringR = t * 0.28;
+  float env = smoothstep(0.0, 0.06, t) * (1.0 - t) * (1.0 - t);
+  float wave = sin((r - ringR) * 44.0) * exp(-pow((r - ringR) * 18.0, 2.0));
+  float edge = (1.0 - smoothstep(0.20, 0.29, r)) * smoothstep(0.0, 0.025, r);
+  return (dvec / max(r, 1e-4)) * (wave * env * edge);
+}
 `;
 
-// Asphalt + paving detail on the road material (diffuseColor / rdRough), see header.
+// Asphalt + paving detail on the road material (diffuseColor / rdRough / rdPuddleBias), see header.
 const ROAD_DETAIL = `
 float rdRough = 0.0;
+float rdPuddleBias = 0.0;
 {
   vec2 wp = vAtmoWorld.xz;
   float camD = length(vAtmoWorld - cameraPosition);
@@ -382,6 +399,7 @@ float rdRough = 0.0;
       float oilBand = exp(-laneLocal * laneLocal / 0.32) * (0.35 + 0.45 * atmoNoise(vec2(along * 0.11, lane * 7.3 + 1.9))) * laneMask;
       v -= tireTrack * 0.022 + oilBand * 0.028;
       rdRough -= (tireTrack * 0.03 + oilBand * 0.02) * aMask;
+      rdPuddleBias += tireTrack * 0.14 + (1.0 - smoothstep(0.05, 0.8, edge)) * 0.18;
       // utility-cut repair patches, rectangles aligned with the carriageway
       vec2 cs = vec2(9.0, 3.4);
       vec2 cp = vec2(along, lat) / cs, ci = floor(cp), f = fract(cp) * cs;
@@ -541,6 +559,7 @@ float rdRough = 0.0;
     if (roadPerimFade > 0.001) {
       diffuseColor.rgb = mix(diffuseColor.rgb, evalMacroUrbanCarpet(wp), roadPerimFade);
       rdRough = mix(rdRough, 0.14, roadPerimFade);
+      rdPuddleBias = mix(rdPuddleBias, 0.0, roadPerimFade);
     }
   }
 }
@@ -563,7 +582,7 @@ function patchRoad(mat) {
           float puddle = 0.0;
           if (uWet > 0.001) {
             float pn = atmoNoise(vAtmoWorld.xz * 0.06) * 0.65 + atmoNoise(vAtmoWorld.xz * 0.21 + 3.1) * 0.35;
-            puddle = smoothstep(0.56, 0.68, pn) * uWet;
+            puddle = smoothstep(0.56, 0.68, pn + rdPuddleBias) * uWet;
             diffuseColor.rgb *= mix(1.0, 0.6, uWet) * mix(1.0, 0.7, puddle);
             roughnessFactor = mix(roughnessFactor, 0.36, uWet);
             roughnessFactor = mix(roughnessFactor, 0.04, puddle);
@@ -572,17 +591,40 @@ function patchRoad(mat) {
         .replace(
           '#include <opaque_fragment>',
           `if (uWet > 0.001) {
-            vec3 Vw = normalize(cameraPosition - vAtmoWorld);
-            float ripple = (atmoNoise(vAtmoWorld.xz * 2.3 + uAtmoTime * 2.0) - 0.5) * 0.06 * uRain;
-            vec3 Nw = normalize(vec3(ripple, 1.0, -ripple));
+            vec3 camDiff = cameraPosition - vAtmoWorld;
+            float camD = length(camDiff);
+            vec3 Vw = camDiff / max(camD, 1e-4);
+            vec2 rip = vec2(0.0);
+            if (puddle > 0.05 && uRain > 0.01) {
+              float ripFade = (1.0 - smoothstep(25.0, 85.0, camD)) * smoothstep(0.05, 0.20, puddle) * uRain;
+              if (ripFade > 0.001) {
+                rip = (rdRainRing(vAtmoWorld.xz * 1.35, uAtmoTime, 1.15) * 0.18
+                     + rdRainRing(vAtmoWorld.xz * 2.85 + vec2(17.3, 9.1), uAtmoTime, 1.75) * 0.12) * ripFade;
+              }
+            }
+            vec3 Nw = normalize(vec3(rip.x, 1.0, rip.y));
             float fres = 0.04 + 0.96 * pow(1.0 - max(dot(Vw, Nw), 0.0), 5.0);
             vec2 vd = normalize(Vw.xz + vec2(1e-4));
             vec2 sc = vec2(dot(vAtmoWorld.xz, vec2(-vd.y, vd.x)) * 0.35, dot(vAtmoWorld.xz, vd) * 0.035);
             float streak = atmoNoise(sc) * 0.7 + atmoNoise(sc * 2.7 + 5.0) * 0.3;
             vec3 Rw = reflect(-Vw, Nw);
-            vec3 refl = atmoSky(vec3(Rw.x, abs(Rw.y), Rw.z)) * (0.75 + 0.5 * streak);
+            vec3 RwUp = vec3(Rw.x, abs(Rw.y), Rw.z);
+            float puddleRatio = clamp(puddle / max(uWet, 0.001), 0.0, 1.0);
+            vec3 refl = atmoSky(RwUp) * (0.75 + 0.5 * streak);
+            vec3 sunDirW = normalize(vec3(0.45, 0.42, 0.78));
+            vec3 sunGlintCol = mix(uSkyHorizon, vec3(1.0, 0.95, 0.82), 0.65) * uLightLevel;
+            #if NUM_DIR_LIGHTS > 0
+            sunDirW = normalize((vec4(directionalLights[0].direction, 0.0) * viewMatrix).xyz);
+            sunGlintCol = directionalLights[0].color * 0.65 + uSkyHorizon * 0.35;
+            #endif
+            float sunAlign = max(dot(normalize(RwUp), normalize(vec3(sunDirW.x, max(sunDirW.y, 0.08), sunDirW.z))), 0.0);
+            float horGlint = pow(1.0 - clamp(RwUp.y, 0.0, 1.0), 3.5);
+            refl += sunGlintCol * pow(sunAlign, mix(14.0, 48.0, puddleRatio)) * smoothstep(0.12, 0.35, uLightLevel) * (1.0 - uRain * 0.65) * (0.35 + 0.65 * puddleRatio);
+            refl += uSkyHorizon * horGlint * 0.22 * (0.4 + 0.6 * puddleRatio);
             refl += vec3(1.0, 0.72, 0.42) * pow(streak, 4.0) * uNightGlow * 0.6;
-            outgoingLight = mix(outgoingLight, refl, clamp(fres * (0.15 + 0.85 * puddle / max(uWet, 0.001)) * uWet, 0.0, 0.5));
+            float reflCap = mix(0.32, 0.88, puddleRatio);
+            float reflWeight = fres * (0.15 + 0.85 * puddleRatio) * uWet * clamp(1.0 - roughnessFactor, 0.0, 1.0);
+            outgoingLight = mix(outgoingLight, refl, clamp(reflWeight, 0.0, reflCap));
           }
           #include <opaque_fragment>`
         );

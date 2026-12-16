@@ -125,8 +125,8 @@ export function createSkyMaterial() {
         float perlinWorley = mix(baseFbm, billow, 0.36);
         float detailErode = (1.0 - billow) * 0.22 + (1.0 - abs(vnoise(r * 4.8) * 2.0 - 1.0)) * 0.10;
         float raw = perlinWorley - detailErode * (1.0 - 0.52 * cover);
-        float thresh = 0.76 - cover * 0.58;
-        return smoothstep(thresh, thresh + 0.32, raw);
+        float thresh = 0.71 - cover * 0.54;
+        return smoothstep(thresh, thresh + mix(0.20, 0.32, cover), raw);
       }
       // Henyey-Greenstein phase function for forward-scattered cloud silver linings and Mie haze
       float hgPhase(float cosTheta, float g) {
@@ -295,24 +295,26 @@ export function createSkyMaterial() {
             float silverRim = smoothstep(0.02, 0.34, cov) * (1.0 - smoothstep(0.38, 0.88, cov)) * exp(-densityTowardsSun * 1.4);
             float multiScatter = exp(-cov * 2.1) * powder;
             cc += uSunColor * hg * (silverRim * 0.62 + multiScatter * 0.34 + beer * 0.18) * uSunIntensity;
+            cc += vec3(1.0, 0.52, 0.22) * uGlow * (0.35 + 0.65 * pow(sunDot, 2.0)) * (1.0 - cov * 0.5);
 
             col = mix(col, cc, cov * 0.96);
           }
         }
 
         // [ground] Aerial perspective: towards the horizon the sky fades into the same haze the fog paints on the far
-        // terrain; below the horizon (past the world's edge) there is only haze.
+        // terrain (preserving directional golden-hour warmth on the sun side); below the horizon there is only haze.
+        vec3 hazeCol = uHazeColor + vec3(1.0, 0.44, 0.15) * uGlow * (0.12 + 0.55 * pow(az, 2.6)) * exp(-abs(y) * 5.0);
         float hzK = exp(-max(y, 0.0) * 13.0) * (1.0 - 0.35 * smoothstep(0.0, 0.25, y));
-        col = mix(col, uHazeColor, clamp(hzK, 0.0, 1.0) * uHaze);
+        col = mix(col, hazeCol, clamp(hzK, 0.0, 1.0) * uHaze);
         if (y < 0.0) {
-          col = mix(col, uHaze > 0.0 ? uHazeColor : uGroundColor, clamp(-y * 4.0, 0.0, 1.0));
+          col = mix(col, uHaze > 0.0 ? hazeCol : uGroundColor, clamp(-y * 4.0, 0.0, 1.0));
         }
 
         // [night] sodium / LED glow of the city scattered in the low sky (and lighting cloud bases from below)
         if (uCityGlow > 0.001) {
           float hy = max(y, 0.0);
           float lowSky = exp(-hy * 9.0) * 0.75 + exp(-hy * 2.2) * 0.18;
-          col += vec3(0.42, 0.27, 0.15) * uCityGlow * lowSky * (y < 0.0 ? 0.6 : 1.0);
+          col += vec3(0.42, 0.27, 0.15) * uCityGlow * lowSky * mix(1.0, 0.6, smoothstep(0.0, -0.15, y));
         }
 
         col = mix(col, uFogColor, uFogMix * (1.0 - 0.3 * smoothstep(0.0, 0.8, y)));

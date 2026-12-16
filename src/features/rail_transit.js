@@ -50,11 +50,62 @@ export class RailTransit {
     this.app = app;
     this.scene = app.scene;
     this.models = getRailModels();
+    this.uniforms = { uLights: { value: 0 } };
     this.meshes = {};
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.25 });
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uLights = this.uniforms.uLights;
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', `#include <common>
+attribute float aEmit;
+attribute float iRole;
+varying float vEmit;
+varying float vRole;
+varying float vLocalZ;`)
+        .replace('#include <begin_vertex>', `#include <begin_vertex>
+  vEmit = aEmit;
+  vRole = iRole;
+  vLocalZ = position.z;`);
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', `#include <common>
+uniform float uLights;
+varying float vEmit;
+varying float vRole;
+varying float vLocalZ;`)
+        .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+  roughnessFactor = mix(roughnessFactor, 0.14, step(3.5, vEmit));`)
+        .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+  {
+    float eHead = step(0.5, vEmit) * step(vEmit, 1.5);
+    float eTail = step(1.5, vEmit) * step(vEmit, 2.5);
+    float eLed  = step(2.5, vEmit) * step(vEmit, 3.5);
+    float eWin  = step(3.5, vEmit);
+    float isLead  = step(0.5, vRole) * step(vRole, 1.5) + step(2.5, vRole);
+    float isTrail = step(1.5, vRole);
+    float headOn = eHead * isLead * step(0.0, vLocalZ);
+    float tailOn = eTail * isTrail * (1.0 - step(0.0, vLocalZ));
+    totalEmissiveRadiance +=
+      headOn * vec3(1.0, 0.96, 0.82) * (0.25 + uLights * 3.0) +
+      tailOn * vec3(1.0, 0.10, 0.08) * (0.25 + uLights * 2.2) +
+      eLed   * vec3(1.0, 0.65, 0.12) * (0.35 + uLights * 1.35) +
+      eWin   * vec3(1.0, 0.76, 0.44) * (uLights * 1.35);
+  }`);
+    };
+    mat.customProgramCacheKey = () => 'we-rail-train-v1';
+    const wrapGeo = (src, iRole) => {
+      const g = new THREE.BufferGeometry();
+      for (const name of ['position', 'normal', 'color', 'aEmit']) {
+        if (src.attributes[name]) g.setAttribute(name, src.attributes[name]);
+      }
+      if (src.boundingSphere) g.boundingSphere = src.boundingSphere;
+      g.setAttribute('iRole', iRole);
+      return g;
+    };
     for (const [k, m] of Object.entries(this.models)) {
-      const body = new THREE.InstancedMesh(m.body, mat, MAX_INSTANCES);
-      const accent = new THREE.InstancedMesh(m.accent, mat, MAX_INSTANCES);
+      const iRole = new THREE.InstancedBufferAttribute(new Float32Array(MAX_INSTANCES), 1);
+      iRole.setUsage(THREE.DynamicDrawUsage);
+      const body = new THREE.InstancedMesh(wrapGeo(m.body, iRole), mat, MAX_INSTANCES);
+      const accent = new THREE.InstancedMesh(wrapGeo(m.accent, iRole), mat, MAX_INSTANCES);
       for (const im of [body, accent]) {
         im.count = 0; im.frustumCulled = false; im.castShadow = true; im.receiveShadow = true;
         im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -62,8 +113,50 @@ export class RailTransit {
         this.scene.add(im);
       }
       accent.setColorAt(0, new THREE.Color(1, 1, 1));
-      this.meshes[k] = { body, accent, n: 0 };
+      this.meshes[k] = { body, accent, iRole, n: 0 };
     }
+    const coneGeo = new THREE.PlaneGeometry(1, 1);
+    coneGeo.rotateX(-Math.PI / 2);
+    coneGeo.translate(0, 0, 0.5);
+    const coneMat = new THREE.ShaderMaterial({
+      uniforms: { uLights: this.uniforms.uLights },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = vec2(position.x, position.z);
+          gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uLights;
+        varying vec2 vUv;
+        void main() {
+          float t = vUv.y;
+          float halfW = mix(0.12, 0.5, t);
+          float lat = 1.0 - smoothstep(halfW * 0.30, halfW, abs(vUv.x));
+          float along = smoothstep(0.0, 0.10, t) * (1.0 - smoothstep(0.35, 1.0, t));
+          float k = lat * along * (0.45 + 0.8 * exp(-pow((t - 0.22) * 3.5, 2.0)));
+          float strength = smoothstep(0.15, 0.9, uLights);
+          gl_FragColor = vec4(vec3(1.0, 0.95, 0.80) * k * strength * 0.42, 1.0);
+        }
+      `,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      transparent: true,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    this._coneMesh = new THREE.InstancedMesh(coneGeo, coneMat, MAX_INSTANCES);
+    this._coneMesh.count = 0;
+    this._coneMesh.visible = false;
+    this._coneMesh.frustumCulled = false;
+    this._coneMesh.renderOrder = 2;
+    this._coneMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this._coneMesh.name = 'rail_headlight_cones';
+    this.scene.add(this._coneMesh);
+    this._coneScale = new THREE.Vector3();
     this.nodes = new Map();
     this.edges = [];
     this.edgeByKey = new Map();
@@ -364,7 +457,7 @@ export class RailTransit {
       len: cars * M.len + (cars - 1) * T.gap, vmax: T.vmax * (0.9 + (h % 20) / 100), acc: T.acc, dec: T.dec,
       v: opts.v !== undefined ? opts.v : T.vmax * 0.6, seq: [{ e, dir }], headOff: dir > 0 ? headT : e.len - headT, ahead: [],
       state: 'run', dwell: 0, odo: 0, stopCool: 0, accent, live: !!opts.live, liveKey: opts.liveKey || null,
-      label: opts.label || '', speedBias: 1, endAhead: false, horn: 0,
+      label: opts.label || '', speedBias: 1, endAhead: false, horn: 0, departT: 1.5,
     };
     if (!tr.label) {
       const x = e.a.x + e.ux * headT, z = e.a.z + e.uz * headT;
@@ -428,8 +521,9 @@ export class RailTransit {
       let best = Infinity;
       for (const s of st.e.stops) {
         const pos = st.dir > 0 ? s.t : st.e.len - s.t;
-        const target = pos + Math.min(tr.len * 0.5, 45);
-        if (target > from + 0.3 && target - from < best) best = target - from;
+        const overhang = s.type === 0 ? Math.min(tr.len * 0.5, 16) : Math.min(tr.len * 0.5, 45);
+        const target = pos + overhang;
+        if (target > from + 0.1 && target - from < best) best = target - from;
       }
       if (best < Infinity) {
         const d = acc + best;
@@ -471,8 +565,13 @@ export class RailTransit {
           if (Math.abs(dx) > 45 || Math.abs(dz) > 45) continue;
           const along = dx * dirx + dz * dirz;
           if (along <= 0 || along > 40) continue;
-          if (Math.abs(dx * dirz - dz * dirx) > 1.9) continue;
-          d = Math.min(d, along - (c.len || 4.5) * 0.5 - 3);
+          const ux = c.ux || 0, uz = c.uz || 0;
+          const hl = (c.len || 4.5) * 0.5, hw = (c.wid || 2.0) * 0.5;
+          const carLat = Math.abs(ux * dirz - uz * dirx) * hl + hw;
+          const trainHalfW = (this.models[tr.model]?.wid || 2.5) * 0.5;
+          if (Math.abs(dx * dirz - dz * dirx) > trainHalfW + carLat) continue;
+          const carLong = Math.abs(ux * dirx + uz * dirz) * hl + hw;
+          d = Math.min(d, along - carLong - 3);
         }
       }
       const app = this.app;
@@ -501,6 +600,7 @@ export class RailTransit {
       if (tr.dwell <= 0) {
         if (tr.reverseAfter) { tr.reverseAfter = false; this._reverse(tr); }
         tr.state = 'run';
+        tr.departT = 0;
       }
       return;
     }
@@ -512,13 +612,23 @@ export class RailTransit {
     const dObs = this._obstacleAhead(tr, P.x, P.z, dirx, dirz);
     let vT = tr.vmax * tr.speedBias;
     if (head.e.st) vT = Math.min(vT, tr.fam === 'cable' ? vT : 12);
-    const brake = (d) => Math.sqrt(2 * tr.dec * Math.max(0, d));
-    vT = Math.min(vT, brake(dStop - 0.3), brake(dEnd - 1), brake(dObs));
+    const brake = (d) => {
+      const x = Math.max(0, d);
+      const s = Math.sqrt(2 * tr.dec * x);
+      return x < 10 ? Math.min(s, 0.55 * x + 0.35) : s;
+    };
+    vT = Math.min(vT, brake(dStop - 0.35), brake(dEnd - 1), brake(dObs));
     if (dObs < 1) vT = 0;
-    if (tr.v < vT) tr.v = Math.min(vT, tr.v + tr.acc * dt);
+    let acc = tr.acc;
+    if (tr.departT < 1.5) {
+      tr.departT = Math.min(1.5, tr.departT + dt);
+      const u = tr.departT / 1.5;
+      acc *= u * u * (3 - 2 * u);
+    }
+    if (tr.v < vT) tr.v = Math.min(vT, tr.v + acc * dt);
     else tr.v = Math.max(vT, tr.v - tr.dec * 2.2 * dt);
     if (tr.v < 0) tr.v = 0;
-    if (tr.fam !== 'aerial' && dStop < 1.2 && tr.v < 0.8) {
+    if (tr.fam !== 'aerial' && dStop < 0.6 && tr.v < 0.5) {
       tr.state = 'dwell'; tr.v = 0;
       tr.dwell = TYPE[tr.type].dwell * (0.7 + Math.random() * 0.6);
       tr.stopCool = tr.odo + 60;
@@ -653,6 +763,17 @@ export class RailTransit {
     for (const c of this._carPoses) {
       if (c.hidden || c.elev) continue;
       traffic._addObstacle(c.x, c.z, c.hx, c.hz, c.hl, c.hw, c.v, 0, null);
+      if (c.lead && c.v > 1.5) {
+        const reach = Math.min(48, c.v * 2.8);
+        const nSeg = Math.ceil(reach / 16);
+        const segLen = reach / nSeg;
+        const segHL = segLen * 0.5;
+        const noseX = c.x + c.hx * c.hl, noseZ = c.z + c.hz * c.hl;
+        for (let i = 0; i < nSeg; i++) {
+          const d = (i + 0.5) * segLen;
+          traffic._addObstacle(noseX + c.hx * d, noseZ + c.hz * d, c.hx, c.hz, segHL, c.hw + 0.6, 0, 2, null);
+        }
+      }
     }
   }
 
@@ -715,12 +836,27 @@ export class RailTransit {
   }
 
   // ------------------------------------------------------------------ render
+  _lightsLevel() {
+    const atmo = this.app.atmosphere;
+    if (atmo) {
+      const d = typeof atmo.daylight === 'number' ? atmo.daylight : 1;
+      const nl = atmo.nightLights && typeof atmo.nightLights.on === 'number' ? atmo.nightLights.on : 0;
+      return Math.max(nl, Math.max(0, Math.min(1, (0.72 - d) / 0.5)));
+    }
+    const idx = this.app.timePresetIdx | 0;
+    return idx === 2 ? 1 : idx === 1 ? 0.45 : idx === 3 ? 0.25 : 0;
+  }
+
   _render() {
     const cam = this.app.camera.position;
+    const uLights = this._lightsLevel();
+    this.uniforms.uLights.value = uLights;
     for (const m of Object.values(this.meshes)) m.n = 0;
     const F = { x: 0, y: 0, z: 0 }, R = { x: 0, y: 0, z: 0 };
     const poses = [];
     let cars = 0;
+    let coneN = 0;
+    const showCones = uLights > 0.15;
     for (const tr of this.trains) {
       const M = this.meshes[tr.model];
       for (let c = 0; c < tr.cars; c++) {
@@ -734,7 +870,7 @@ export class RailTransit {
         const x = (F.x + R.x) / 2, z = (F.z + R.z) / 2, y = (F.y + R.y) / 2;
         const hidden = F.tn || R.tn;
         const elev = !hidden && y - railGroundY(x, z) > 2.5;
-        poses.push({ x, y, z, hx, hz, hl: tr.carLen / 2, hw: (this.models[tr.model].wid || 2.6) / 2, v: tr.v, hidden, elev, tr });
+        poses.push({ x, y, z, hx, hz, hl: tr.carLen / 2, hw: (this.models[tr.model].wid || 2.6) / 2, v: tr.v, hidden, elev, lead: c === 0, tr });
         if (hidden || M.n >= MAX_INSTANCES) continue;
         if (Math.hypot(x - cam.x, z - cam.z) > DRAW_RADIUS) continue;
         const yaw = Math.atan2(hx, hz);
@@ -745,19 +881,34 @@ export class RailTransit {
         this._m4.compose(this._v, this._q, this._s);
         M.body.setMatrixAt(M.n, this._m4);
         M.accent.setMatrixAt(M.n, this._m4);
+        M.iRole.setX(M.n, tr.cars === 1 ? 3 : c === 0 ? 1 : c === tr.cars - 1 ? 2 : 0);
         this._c.setRGB(tr.accent[0], tr.accent[1], tr.accent[2]);
         M.accent.setColorAt(M.n, this._c);
         M.n++;
         cars++;
+        if (showCones && c === 0 && !elev && tr.fam !== 'aerial' && coneN < MAX_INSTANCES) {
+          const halfL = tr.carLen * 0.5;
+          const cp = Math.cos(pitch);
+          this._v.set(x + hx * halfL * cp, y + Math.sin(pitch) * halfL + 0.08, z + hz * halfL * cp);
+          const coneW = tr.fam === 'heavy' ? 10 : 7;
+          const coneL = tr.fam === 'heavy' ? 32 : 20;
+          this._coneScale.set(coneW, 1, coneL);
+          this._m4.compose(this._v, this._q, this._coneScale);
+          this._coneMesh.setMatrixAt(coneN++, this._m4);
+        }
       }
     }
     for (const m of Object.values(this.meshes)) {
       m.body.count = m.n; m.accent.count = m.n;
       if (m.n) {
         m.body.instanceMatrix.needsUpdate = true; m.accent.instanceMatrix.needsUpdate = true;
+        m.iRole.needsUpdate = true;
         if (m.accent.instanceColor) m.accent.instanceColor.needsUpdate = true;
       }
     }
+    this._coneMesh.count = coneN;
+    this._coneMesh.visible = coneN > 0;
+    if (coneN) this._coneMesh.instanceMatrix.needsUpdate = true;
     this._carPoses = poses;
     this.stats.cars = cars;
     this.stats.trains = this.trains.length;

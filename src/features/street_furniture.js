@@ -1338,21 +1338,29 @@ const WALKER_PROP_CFG = {
 const HALO_VS = `
 uniform float uSize;
 varying vec2 vUv;
+varying vec3 vCol;
+float haloHash(vec2 p) { p = fract(p * vec2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
 void main() {
   vUv = uv;
+  vec3 wp = (modelMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+  float led = step(0.55, haloHash(floor(wp.xz / 180.0) + 7.0));
+  vCol = mix(vec3(1.0, 0.68, 0.36), vec3(0.80, 0.88, 1.0), led);
   vec4 c = modelViewMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0);
-  c.xy += position.xy * uSize;
+  float distScale = clamp(-c.z * 0.012, 0.75, 2.2);
+  float hScale = wp.y < 6.0 ? 0.72 : 1.0;
+  c.xy += position.xy * uSize * distScale * hScale;
   gl_Position = projectionMatrix * c;
 }`;
 const HALO_FS = `
-uniform vec3 uColor;
 uniform float uIntensity;
 varying vec2 vUv;
+varying vec3 vCol;
 void main() {
   float d = length(vUv - 0.5) * 2.0;
-  // [night] tight core (the old halo) + a wide faint bloom skirt, so lamps glow without a post pass
-  float a = (pow(max(0.0, 1.0 - d * 1.75), 2.4) + 0.16 * pow(max(0.0, 1.0 - d), 3.0)) * uIntensity;
-  gl_FragColor = vec4(uColor * a, a);
+  // [night] smooth Gaussian core + soft Mie bloom skirt, fading cleanly to 0 at d = 1.0
+  float edge = 1.0 - smoothstep(0.65, 1.0, d);
+  float a = (exp(-d * d * 9.5) * 0.85 + exp(-d * d * 2.4) * 0.22) * edge * uIntensity;
+  gl_FragColor = vec4(vCol * a, a);
 }`;
 // [night] glow around lit traffic-signal lamps: shares the lamps' instanceMatrix / instanceColor
 const SIG_HALO_VS = `
@@ -1995,17 +2003,18 @@ export class StreetFeatures {
 
     const day = getDaylight();
     const on = 1 - smooth(0.15, 0.6, day);
+    const rain = SURFACE_UNIFORMS.uRain.value || 0;
     if (Math.abs(on - this._lightOn) > 0.005) {
       this._lightOn = on;
       this.bulbMat.color.setRGB(0.54 + 0.46 * on, 0.54 + 0.36 * on, 0.5 + 0.2 * on);
       FURNITURE_UNIFORMS.uFurnNight.value = on; // [street-props] lit refractors, LED panels, ad boxes
-      this.haloMat.uniforms.uIntensity.value = 1.0 * on;
       this.poolMat.uniforms.uIntensity.value = 0.55 * on;
       this.halos.visible = on > 0.02 && this.halos.count > 0;
       this.sigHaloMat.uniforms.uIntensity.value = on; // [night]
       this.sigHalos.visible = on > 0.02;
       this.pools.visible = false; // [night] pools now light the ground through night_lights.js (shares this instanceMatrix)
     }
+    this.haloMat.uniforms.uIntensity.value = on * (1.0 + 0.35 * rain);
   }
 
   // ---------- [prop-damage] ----------

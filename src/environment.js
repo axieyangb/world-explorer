@@ -574,11 +574,16 @@ export function createHorizonSkirtMesh(skyUniforms) {
   skirtGeo.rotateX(-Math.PI * 0.5);
   const uniforms = {
     uHorizonColor: { value: (skyUniforms?.uHazeColor?.value || skyUniforms?.uHorizonColor?.value || new THREE.Color(0xbfd8ec)).clone() },
-    uZenithColor: skyUniforms?.uZenithColor || { value: new THREE.Color(0x2b6cb0) },
-    uSunIntensity: skyUniforms?.uSunIntensity || { value: 1.0 },
+    uZenithColor: { value: (skyUniforms?.uZenithColor?.value || new THREE.Color(0x2b6cb0)).clone() },
+    uSunIntensity: { value: skyUniforms?.uSunIntensity?.value ?? 1.0 },
     uFogDensity: { value: 0.00011 },
     uCamPos: { value: new THREE.Vector3() },
-    uOceanFactor: skyUniforms?.uOceanFactor || { value: 0.0 }, // [Item 11] 0.0 = continental land/haze, 1.0 = ocean
+    uOceanFactor: { value: skyUniforms?.uOceanFactor?.value ?? 0.0 }, // [Item 11] 0.0 = continental land/haze, 1.0 = ocean
+    uGlow: { value: skyUniforms?.uGlow?.value ?? 0.0 },
+    uSunDir: { value: (skyUniforms?.uSunDir?.value || new THREE.Vector3(0.45, 0.78, 0.42)).clone() },
+    uCityGlow: { value: skyUniforms?.uCityGlow?.value ?? 0.0 },
+    uFogMix: { value: skyUniforms?.uFogMix?.value ?? 0.0 },
+    uFogColor: { value: (skyUniforms?.uFogColor?.value || new THREE.Color(0xbfd8ec)).clone() },
   };
   const skirtMat = new THREE.ShaderMaterial({
     uniforms,
@@ -599,6 +604,11 @@ export function createHorizonSkirtMesh(skyUniforms) {
       uniform float uFogDensity;
       uniform vec3 uCamPos;
       uniform float uOceanFactor;
+      uniform float uGlow;
+      uniform vec3 uSunDir;
+      uniform float uCityGlow;
+      uniform float uFogMix;
+      uniform vec3 uFogColor;
       varying vec3 vWorldPos;
 
       float hHash(vec2 p) {
@@ -638,13 +648,19 @@ export function createHorizonSkirtMesh(skyUniforms) {
         vec3 groundSurface = mix(baseLand, oceanWater, clamp(uOceanFactor, 0.0, 1.0));
         groundSurface = pow(max(groundSurface, vec3(0.0)), vec3(1.0 / 2.2));
 
-        // Match scene FogExp2 at 14 km inner ring and blend smoothly into sky haze across 12..95 km.
+        // Match scene FogExp2 at 14 km inner ring and blend smoothly 100% into sky haze (with dusk glow, city glow & fog).
         float dist3D = length(vWorldPos - uCamPos);
         float fd = uFogDensity * dist3D;
         float fogF = 1.0 - exp(-(fd * fd));
         float radialFade = smoothstep(12000.0, 95000.0, radialDist);
-        float hazeT = clamp(max(fogF * 0.92, radialFade), 0.0, 1.0);
-        vec3 col = mix(groundSurface, uHorizonColor, hazeT);
+        float hazeT = clamp(max(fogF, radialFade), 0.0, 1.0);
+        vec2 hd = normalize((xz - uCamPos.xz) + vec2(1e-5));
+        vec2 hs = normalize(uSunDir.xz + vec2(1e-5));
+        float az = max(dot(hd, hs), 0.0);
+        vec3 hazeCol = uHorizonColor + vec3(1.0, 0.44, 0.15) * uGlow * (0.12 + 0.55 * pow(az, 2.6));
+        hazeCol += vec3(0.42, 0.27, 0.15) * uCityGlow * 0.93;
+        hazeCol = mix(hazeCol, uFogColor, uFogMix);
+        vec3 col = mix(groundSurface, hazeCol, hazeT);
         float outerAlpha = 1.0 - smoothstep(88000.0, 118000.0, radialDist);
         gl_FragColor = vec4(col, outerAlpha);
       }

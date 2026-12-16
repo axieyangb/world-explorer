@@ -29,21 +29,34 @@ const BELLOWS = [0.18, 0.19, 0.21];
  * .toNonIndexed(), and applyMatrix4() transforms existing smooth normals via normalMatrix without
  * flattening curved surfaces into faceted polygons.
  */
+function emitCode(rgb) {
+  if (rgb === HEADLIGHT) return 1;
+  if (rgb === TAILLIGHT) return 2;
+  if (rgb === LED_AMBER) return 3;
+  if (rgb === GLASS || rgb === CAB_GLASS) return 4;
+  return 0;
+}
+
 function merge(parts) {
-  const pos = [], nrm = [], col = [];
+  const pos = [], nrm = [], col = [], emit = [];
   for (const [geom, rgb, m] of parts) {
     if (!geom.attributes.normal) geom.computeVertexNormals();
     const g = geom.index ? geom.toNonIndexed() : geom.clone();
     if (m) g.applyMatrix4(m);
     const p = g.attributes.position.array, n = g.attributes.normal.array;
+    const em = emitCode(rgb);
     for (let i = 0; i < p.length; i++) { pos.push(p[i]); nrm.push(n[i]); }
-    for (let i = 0; i < p.length / 3; i++) col.push(rgb[0], rgb[1], rgb[2]);
+    for (let i = 0; i < p.length / 3; i++) {
+      col.push(rgb[0], rgb[1], rgb[2]);
+      emit.push(em);
+    }
     g.dispose();
   }
   const out = new THREE.BufferGeometry();
   out.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
   out.setAttribute("normal", new THREE.Float32BufferAttribute(nrm, 3));
   out.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+  out.setAttribute("aEmit", new THREE.Float32BufferAttribute(emit, 1));
   out.computeBoundingSphere();
   return out;
 }

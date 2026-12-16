@@ -95,9 +95,8 @@ varying vec2 vUv;
 varying vec3 vCol;
 void main() {
   float d = length(vUv);
-  // bright core under the head, long soft skirt; exactly 0 at the quad edge
-  float k = 1.0 / (1.0 + d * d * 9.0) - 0.1;
-  k = max(k, 0.0) * (1.0 / 0.9);
+  // tight inner beam core + soft falloff; cleanly 0 at the quad edge
+  float k = (pow(max(0.0, 1.0 - d), 2.2) + 0.45 * exp(-d * d * 14.0)) * (1.0 - smoothstep(0.85, 1.0, d));
   gl_FragColor = vec4(vCol * k * uGain, 1.0);
 }`;
 
@@ -217,19 +216,23 @@ function patchNightGround(mat, road) {
           nightL += uNightRoadGlow * farW * (vRoadUv.y > -0.5 ? 1.0 : 0.45);` : ''}
           // pools fall on the ground: full on up-facing surfaces, a little on kerb faces / pillars / walls
           float nUp = dot(normal, normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz));
-          reflectedLight.indirectDiffuse += diffuseColor.rgb * nightL * mix(0.3, 1.0, clamp(nUp, 0.0, 1.0));
+          float nUpC = clamp(nUp, 0.0, 1.0);
+          reflectedLight.indirectDiffuse += diffuseColor.rgb * nightL * mix(0.3, 1.0, nUpC)${road ? ` + (vRoadUv.y > -0.5 ? nightL * 0.14 * nUpC : vec3(0.0))` : ''};
         }`
       );
     if (road) {
-      // wet asphalt: lights stretch into long streaks toward the viewer (sampled further along the view ray)
+      // wet asphalt: lights stretch into continuous glossy light columns toward the viewer
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <opaque_fragment>',
         `if (uNightWet > 0.01 && uNightLightRect.w > 0.001) {
           vec3 nv = vNightWorld - cameraPosition;
           vec2 vd = normalize(nv.xz + vec2(1e-4));
           float gloss = clamp(1.0 - roughnessFactor * 1.6, 0.0, 1.0);
-          vec3 refl = nightLightAt(vNightWorld.xz + vd * 3.0) * 0.4 + nightLightAt(vNightWorld.xz + vd * 7.0) * 0.35
-                    + nightLightAt(vNightWorld.xz + vd * 13.0) * 0.25;
+          vec3 refl = nightLightAt(vNightWorld.xz + vd * 2.0) * 0.28
+                    + nightLightAt(vNightWorld.xz + vd * 4.5) * 0.25
+                    + nightLightAt(vNightWorld.xz + vd * 8.0) * 0.21
+                    + nightLightAt(vNightWorld.xz + vd * 12.5) * 0.15
+                    + nightLightAt(vNightWorld.xz + vd * 18.0) * 0.11;
           float graze = 0.35 + 0.65 * (1.0 - clamp(abs(normalize(nv).y) * 1.4, 0.0, 1.0));
           outgoingLight += refl * uNightWet * (0.25 + 0.75 * gloss) * graze * 0.9;
         }
@@ -269,7 +272,7 @@ class NightLights {
     const quad = new THREE.PlaneGeometry(1, 1);
     quad.rotateX(-Math.PI / 2); // position.xz in -0.5..0.5
     this.lampMat = splatMaterial(LAMP_VS, LAMP_FS, {
-      uRect: { value: this.rect }, uReach: { value: 1.15 }, uGain: { value: 1.5 },
+      uRect: { value: this.rect }, uReach: { value: 0.95 }, uGain: { value: 1.85 },
       uSodium: { value: new THREE.Color(1.0, 0.56, 0.22) }, uLed: { value: new THREE.Color(0.78, 0.86, 1.0) },
     });
     this.shopMat = splatMaterial(SHOP_VS, SHOP_FS, { uRect: { value: this.rect }, uColor: { value: new THREE.Color(1.0, 0.78, 0.5) } });

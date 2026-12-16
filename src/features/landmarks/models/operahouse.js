@@ -4,7 +4,7 @@
 // Theatre east): three nested north-facing sails rising toward the south plus one south-facing sail each,
 // knuckle-angled bronze-glass mouth walls, Opera Bar umbrellas, and the small Bennelong restaurant shells at SW.
 // Front (-Z) = harbour (north) end; the sails' mouths face the harbour.
-const TILE = 0xffffff, TILE2 = 0xefece4, RIB = 0xe2dccd, GLASS = 0x5e4c3a, GLASS_DK = 0x4a3c2e;
+const TILE = 0xfcfbf7, TILE2 = 0xf6f3eb, RIB = 0xe2dccd, GLASS = 0x5e4c3a, GLASS_DK = 0x4a3c2e;
 const POD = 0xc6a385, POD_DK = 0xa9876b, STEP = 0xd3bc9c, PAVE = 0xbfae96, BRONZE = 0x5a4632;
 const PT = 7; // podium top
 const SKIRT = -22; // podium / steps base below the model origin
@@ -47,7 +47,7 @@ function shell(k, xc, zm, dir, H, hw, len, glass = true) {
     for (let j = 0; j < nv; j++) {
       const a = G[i][j], b = G[i][j + 1], c = G[i + 1][j + 1], d = G[i + 1][j];
       // rib/tile chevrons: alternate strips across the sail
-      k.color(hi && (i + (j >> 1)) % 2 ? TILE2 : TILE);
+      k.color(hi && i % 2 ? TILE2 : TILE, 'slate');
       if (dir > 0) k.quad(a, b, c, d); else k.quad(a, d, c, b);
       if (hi) {
         k.color(RIB);
@@ -118,7 +118,7 @@ export function build(k) {
     // Opera Bar outdoor market umbrellas along the lower concourse (east/west harbourside apron)
     for (let z = 12; z <= 52; z += 8) {
       k.color(BRONZE).cyl(-56, 1.2, z, 0.1, 0.1, 2.5, 5);
-      k.color(TILE2).cyl(-56, 3.6, z, 2.2, 0.2, 0.65, 8);
+      k.color(TILE2, 'slate').cyl(-56, 3.6, z, 2.2, 0.2, 0.65, 8);
     }
     // Northern Harbour Lounge viewing terrace balustrade around the chamfered tip (-Z)
     for (let i = 2; i < 5; i++) {
@@ -133,6 +133,9 @@ export function build(k) {
     const y = PT - (s + 1) * stepH;
     k.color(s % 2 && hi ? STEP : POD).box(0, SKIRT, 64 + s * stepD + stepD / 2, 97, y + stepH - SKIRT, stepD);
   }
+  // Bennelong Point granite forecourt seawall apron underneath the steps (z = 64..102) & edge lamps (z = 97)
+  k.color(POD_DK).box(0, -4.0, 83, 120, 4.05, 38);
+  k.color(PAVE).box(0, 0.05, 83, 120, 0.4, 38);
   if (hi) {
     // Bronze handrails dividing the 97 m Monumental Steps + Vehicle Concourse folded-beam portal underneath
     for (const hx of [-48, -24, 0, 24, 48]) {
@@ -164,7 +167,7 @@ export function build(k) {
     k.color(POD_DK).box(cx, PT, -12, 30, 14, 76).box(jx, PT, -8, 26, 12, 68);
     // forecourt edge lamps (glow)
     k.glow(true).color(0xffe2a8);
-    for (let i = -4; i <= 4; i++) k.box(i * 11, 0, 97, 0.6, 3.2, 0.6);
+    for (let i = -4; i <= 4; i++) k.box(i * 11, 0.43, 97, 0.6, 2.82, 0.6);
     k.glow(false);
   }
 }
