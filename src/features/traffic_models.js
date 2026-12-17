@@ -420,19 +420,14 @@ function addFineVehicleDetails(built, typeId, options = {}) {
     if (isAmb) {
       addPart(root, new THREE.BoxGeometry(0.16, 0.06, 0.08), M.strobeRed, -0.42, 0.86, 3.06);
       addPart(root, new THREE.BoxGeometry(0.16, 0.06, 0.08), M.strobeBlue, 0.42, 0.86, 3.06);
-      // Low-profile aerodynamic cab & rear roof lightbars + flush side warning lenses
-      addPart(root, new THREE.BoxGeometry(1.42, 0.028, 0.18), M.darkTrim, 0, 2.37, 1.16);
-      addPart(root, new THREE.BoxGeometry(0.58, 0.042, 0.15), M.strobeRed, -0.4, 2.395, 1.16);
-      addPart(root, new THREE.BoxGeometry(0.18, 0.042, 0.15), M.glowWhite, 0, 2.395, 1.16);
-      addPart(root, new THREE.BoxGeometry(0.58, 0.042, 0.15), M.strobeBlue, 0.4, 2.395, 1.16);
-      addPart(root, new THREE.BoxGeometry(1.48, 0.028, 0.16), M.darkTrim, 0, 2.715, -2.88);
-      addPart(root, new THREE.BoxGeometry(0.6, 0.042, 0.13), M.strobeRed, -0.42, 2.74, -2.88);
-      addPart(root, new THREE.BoxGeometry(0.2, 0.042, 0.13), M.glowWhite, 0, 2.74, -2.88);
-      addPart(root, new THREE.BoxGeometry(0.6, 0.042, 0.13), M.strobeBlue, 0.42, 2.74, -2.88);
+      // Front cab aero lightbar + perimeter roof emergency beacons
+      addPart(root, new THREE.BoxGeometry(1.56, 0.05, 0.28), M.chrome, 0, 2.38, 1.15);
+      addPart(root, new THREE.BoxGeometry(0.72, 0.09, 0.24), M.strobeRed, -0.4, 2.44, 1.15);
+      addPart(root, new THREE.BoxGeometry(0.72, 0.09, 0.24), M.strobeBlue, 0.4, 2.44, 1.15);
       for (const bz of [0.2, -1.4, -2.85]) {
         for (const sx of [-1, 1]) {
-          addPart(root, new THREE.BoxGeometry(0.018, 0.072, 0.22), M.darkTrim, sx * 1.132, 2.58, bz);
-          addPart(root, new THREE.BoxGeometry(0.022, 0.052, 0.19), sx < 0 ? M.strobeRed : M.strobeBlue, sx * 1.134, 2.58, bz);
+          addPart(root, new THREE.BoxGeometry(0.06, 0.12, 0.26), sx < 0 ? M.strobeRed : M.strobeBlue, sx * 1.13, 2.62, bz);
+          addPart(root, new THREE.CylinderGeometry(0.09, 0.1, 0.12, 12), sx < 0 ? M.strobeRed : M.strobeBlue, sx * 0.86, 2.82, bz);
         }
       }
     } else {
@@ -964,13 +959,11 @@ ${BURN_GLSL}`)
     float eGlow = step(2.5, vEmit) * step(vEmit, 3.5);
     float eStrobeA = step(3.5, vEmit) * step(vEmit, 4.5) * (0.25 + 2.2 * step(0.0, sin(uStrobeTime * 14.0)));
     float eStrobeB = step(4.5, vEmit) * (0.25 + 2.2 * step(0.0, -sin(uStrobeTime * 14.0)));
-    vec3 tailCol = mix(diffuseColor.rgb, vec3(1.0, 0.08, 0.06), smoothstep(0.05, 0.20, vBrake));
-    totalEmissiveRadiance += diffuseColor.rgb * (eHead * (uLights * 3.2) + eGlow * (0.35 + uLights * 0.9) + eStrobeA + eStrobeB)
-      + tailCol * (eTail * (uLights * 1.15 + vBrake * 2.6));
+    totalEmissiveRadiance += diffuseColor.rgb * (eHead * (0.3 + uLights * 2.6) + eTail * (0.25 + uLights * 1.1 + vBrake * 1.8) + eGlow * (0.35 + uLights * 0.9) + eStrobeA + eStrobeB);
   }`
       );
   };
-  mat.customProgramCacheKey = () => `we-traffic-car-v5-${roughness}-${metalness}-${useId}-${parked}`;
+  mat.customProgramCacheKey = () => `we-traffic-car-v4-${roughness}-${metalness}-${useId}-${parked}`;
   return mat;
 }
 
@@ -1059,83 +1052,6 @@ export function createCarMeshes(capacity, uniforms) {
     attachCarGlass(mesh, glass, iBrake, uniforms, glassMat);
     return { type: t, mesh, iPaint, iBrake, glassGeo: glass };
   });
-}
-
-let headlightConeTex = null;
-function getHeadlightConeTexture() {
-  if (headlightConeTex) return headlightConeTex;
-  const size = 128;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  const smooth01 = (a, b, x) => {
-    const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
-    return t * t * (3 - 2 * t);
-  };
-  const img = ctx && typeof ctx.createImageData === 'function' ? ctx.createImageData(size, size) : null;
-  if (img && img.data) {
-    const data = img.data;
-    for (let y = 0; y < size; y++) {
-      const t = (y + 0.5) / size; // 0 at bumper (uv.y = 1) -> 1 at far end (uv.y = 0)
-      const nearFade = smooth01(0.0, 0.08, t);
-      const farFade = Math.pow(Math.max(0, 1 - t), 1.55) * (1 - smooth01(0.75, 1.0, t));
-      const hw = 0.14 + 0.34 * t;
-      const bx = 0.08 + 0.10 * t;
-      const spread = 0.09 + 0.16 * t;
-      for (let x = 0; x < size; x++) {
-        const u = (x + 0.5) / size - 0.5;
-        const au = Math.abs(u);
-        const edgeMask = 1 - smooth01(hw * 0.52, hw, au);
-        let alpha = 0;
-        if (edgeMask > 0) {
-          const dl = (u + bx) / spread;
-          const dr = (u - bx) / spread;
-          const beams = Math.min(1, Math.exp(-dl * dl) + Math.exp(-dr * dr));
-          alpha = nearFade * farFade * edgeMask * (0.32 + 0.68 * beams);
-        }
-        const idx = (y * size + x) * 4;
-        data[idx] = 255;
-        data[idx + 1] = 244;
-        data[idx + 2] = 214;
-        data[idx + 3] = Math.round(Math.max(0, Math.min(1, alpha)) * 255);
-      }
-    }
-    ctx.putImageData(img, 0, 0);
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.minFilter = THREE.LinearFilter;
-  tex.magFilter = THREE.LinearFilter;
-  tex.wrapS = THREE.ClampToEdgeWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.needsUpdate = true;
-  headlightConeTex = tex;
-  return tex;
-}
-
-export function createHeadlightConeMesh(capacity) {
-  const geom = new THREE.PlaneGeometry(1, 1);
-  geom.rotateX(-Math.PI / 2);
-  geom.translate(0, 0, 0.5);
-  const mat = new THREE.MeshBasicMaterial({
-    map: getHeadlightConeTexture(),
-    color: 0xfff3d4,
-    transparent: true,
-    opacity: 0.42,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    fog: false,
-  });
-  const mesh = new THREE.InstancedMesh(geom, mat, capacity);
-  mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-  mesh.count = 0;
-  mesh.visible = false;
-  mesh.frustumCulled = false;
-  mesh.castShadow = false;
-  mesh.receiveShadow = false;
-  mesh.renderOrder = 2;
-  mesh.name = 'traffic_headlight_cones';
-  return mesh;
 }
 
 // ---------------- Pedestrians ----------------

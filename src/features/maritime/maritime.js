@@ -522,50 +522,6 @@ export class Maritime {
     return true;
   }
 
-  _findSpawnWaterPos(px, pz) {
-    let bx = px, bz = pz;
-    if (!this.region) return [bx, bz];
-    const clearWater = (tx, tz) => (
-      this.region.isWater(tx, tz) &&
-      this.region.isWater(tx + 25, tz) && this.region.isWater(tx - 25, tz) &&
-      this.region.isWater(tx, tz + 25) && this.region.isWater(tx, tz - 25)
-    );
-    const nw = typeof this.region.nearestWater === 'function' ? this.region.nearestWater(px, pz, 2400) : null;
-    if (nw) {
-      const [wx, wz] = nw;
-      const dx = wx - px, dz = wz - pz;
-      const d = Math.hypot(dx, dz);
-      let placed = false;
-      if (d < 1 && typeof this.region.distAt === 'function' && this.region.distAt(px, pz) >= 1 && clearWater(px, pz)) {
-        bx = px; bz = pz; placed = true;
-      } else if (d > 1) {
-        const ux = dx / d, uz = dz / d;
-        for (const off of [95, 115, 80, 130]) {
-          const tx = wx + ux * off, tz = wz + uz * off;
-          if (clearWater(tx, tz)) { bx = tx; bz = tz; placed = true; break; }
-        }
-      }
-      if (!placed) {
-        outer: for (const r of [95, 115, 80, 135]) {
-          for (let a = 0; a < 16; a++) {
-            const ang = (a / 16) * Math.PI * 2;
-            const tx = wx + Math.cos(ang) * r, tz = wz + Math.sin(ang) * r;
-            if (clearWater(tx, tz)) { bx = tx; bz = tz; placed = true; break outer; }
-          }
-        }
-      }
-      if (!placed) { bx = wx; bz = wz; }
-    } else if (typeof this.region.snap === 'function') {
-      const cid = this.region.mainComponent ? this.region.mainComponent() : -1;
-      const cell = this.region.snap(px, pz, 1, cid, 80);
-      if (cell >= 0 && typeof this.region.cellCenter === 'function') {
-        const cc = this.region.cellCenter(cell);
-        if (cc) { bx = cc[0]; bz = cc[1]; }
-      }
-    }
-    return [bx, bz];
-  }
-
   /** Ensure an active player boat exists when entering 'boat' mode directly. */
   ensurePlayerBoat() {
     if (this.activeBoat && !this.activeBoat.dead && !this.activeBoat.wrecked && this.activeBoat.state !== 'sink' && this.activeBoat.state !== 'sunk') {
@@ -585,7 +541,47 @@ export class Maritime {
       this.app.camYaw = v.yaw;
       return v;
     }
-    const [bx, bz] = this._findSpawnWaterPos(px, pz);
+    let bx = px, bz = pz;
+    if (this.region) {
+      const clearWater = (tx, tz) => (
+        this.region.isWater(tx, tz) &&
+        this.region.isWater(tx + 25, tz) && this.region.isWater(tx - 25, tz) &&
+        this.region.isWater(tx, tz + 25) && this.region.isWater(tx, tz - 25)
+      );
+      const nw = typeof this.region.nearestWater === 'function' ? this.region.nearestWater(px, pz, 2400) : null;
+      if (nw) {
+        const [wx, wz] = nw;
+        const dx = wx - px, dz = wz - pz;
+        const d = Math.hypot(dx, dz);
+        let placed = false;
+        if (d < 1 && typeof this.region.distAt === 'function' && this.region.distAt(px, pz) >= 1 && clearWater(px, pz)) {
+          bx = px; bz = pz; placed = true;
+        } else if (d > 1) {
+          const ux = dx / d, uz = dz / d;
+          for (const off of [95, 115, 80, 130]) {
+            const tx = wx + ux * off, tz = wz + uz * off;
+            if (clearWater(tx, tz)) { bx = tx; bz = tz; placed = true; break; }
+          }
+        }
+        if (!placed) {
+          outer: for (const r of [95, 115, 80, 135]) {
+            for (let a = 0; a < 16; a++) {
+              const ang = (a / 16) * Math.PI * 2;
+              const tx = wx + Math.cos(ang) * r, tz = wz + Math.sin(ang) * r;
+              if (clearWater(tx, tz)) { bx = tx; bz = tz; placed = true; break outer; }
+            }
+          }
+        }
+        if (!placed) { bx = wx; bz = wz; }
+      } else if (typeof this.region.snap === 'function') {
+        const cid = this.region.mainComponent ? this.region.mainComponent() : -1;
+        const cell = this.region.snap(px, pz, 1, cid, 80);
+        if (cell >= 0 && typeof this.region.cellCenter === 'function') {
+          const cc = this.region.cellCenter(cell);
+          if (cc) { bx = cc[0]; bz = cc[1]; }
+        }
+      }
+    }
     const v = this._vessel('speedboat', 'sail');
     const water = this.app.water;
     v.x = bx;
@@ -912,15 +908,6 @@ export class Maritime {
     region.load().then(async () => {
       if (gen !== this._gen) return;
       this.region = region;
-      if (this.app.mode === 'boat' && this.activeBoat && !region.isWater(this.activeBoat.x, this.activeBoat.z)) {
-        const [bx, bz] = this._findSpawnWaterPos(this.activeBoat.x, this.activeBoat.z);
-        const water = this.app.water;
-        this.activeBoat.x = bx;
-        this.activeBoat.z = bz;
-        this.activeBoat.y = water ? water.getWaterSurfaceY(bx, bz) : 0;
-        this.app.pos.set(bx, this.activeBoat.y + 1.8, bz);
-        if (this.app.camPivot) this.app.camPivot.copy(this.app.pos);
-      }
       this._planLanes();
       this.mode = 'sim';
       this._relayTried = this._relay !== null;

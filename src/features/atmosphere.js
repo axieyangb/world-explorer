@@ -467,7 +467,7 @@ class AtmosphereSystem {
     u.uHorizonColor.value.copy(c.horizon);
     u.uGroundColor.value.copy(c.ground);
     u.uSunColor.value.copy(c.sunCol);
-    u.uSunIntensity.value = smooth(-0.08, 0.02, s) * (1 - 0.85 * ovc) * (1 - fog);
+    u.uSunIntensity.value = smooth(-0.06, 0.04, s) * (1 - 0.85 * ovc) * (1 - fog);
     u.uMoonIntensity.value =
       (0.3 + 0.7 * nightW) * smooth(-0.02, 0.06, this.moonDir.y) * (1 - 0.9 * ovc) * (1 - fog);
     u.uStars.value = nightW * (1 - ovc) * (1 - fog);

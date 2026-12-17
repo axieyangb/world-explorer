@@ -20,7 +20,6 @@ import {
   buildAllVehicleArchetypes,
   RAGDOLL_PART_NAMES,
   createCarMeshes,
-  createHeadlightConeMesh,
   createPedMesh,
   createPedPartMeshes,
   createImpactPuffMesh,
@@ -164,8 +163,6 @@ export class CityTraffic {
     this.uniforms = { uLights: { value: 0 } };
     this.carMeshes = createCarMeshes(MAX_CARS, this.uniforms);
     for (const m of this.carMeshes) this.group.add(m.mesh);
-    this.headlightCones = createHeadlightConeMesh(MAX_CARS);
-    this.group.add(this.headlightCones);
     this.ped = createPedMesh(MAX_PEDS_CAP); // [kaiju]
     this.group.add(this.ped.mesh);
     this.pedFar = createPedMesh(MAX_PEDS_CAP, 1); // [human-motion] far detail level
@@ -1272,7 +1269,7 @@ export class CityTraffic {
     }
 
     // [traffic-fix] Junction ahead: stop BEHIND the stop bar for red / stop signs / a box it may not enter.
-    let atRed = false, toLine = Infinity;
+    let atRed = false;
     const rem = e.len - c.s;
     const node = de.to;
     const nx = c.next;
@@ -1294,7 +1291,7 @@ export class CityTraffic {
     c.apN = null;
     if (J && dist < 70) {
       const ng = this._nodeGeo(J);
-      toLine = dist - this._stopLine(J, ap, avail) - c.len * 0.5;
+      const toLine = dist - this._stopLine(J, ap, avail) - c.len * 0.5;
       c.toLine = toLine;
       const inner = this._internal(ap); // inside one painted intersection: committed, no second signal
       let ph = 'green';
@@ -1358,13 +1355,7 @@ export class CityTraffic {
     if (physGap < 0.3) c.v = Math.min(c.v, 0.5 * Math.max(0, leadV));
     if (c.v < 0) c.v = 0;
     c.acc = dv > 0 ? Math.min(dv / Math.max(dt, 1e-3), 2.6) : Math.max(dv / Math.max(dt, 1e-3), -9);
-    const braking =
-      c.acc < -0.45 ||
-      c.v < 0.35 ||
-      c.bumpT > 0 ||
-      (atRed && toLine < Math.max(18, c.v * 2.2)) ||
-      (gap < 18 && c.v > leadV + 0.5);
-    c.brake += ((braking ? 1 : 0) - c.brake) * Math.min(1, dt * (braking ? 14 : 7));
+    c.brake += ((dv < -0.4 || c.v < 0.3 ? 1 : 0) - c.brake) * Math.min(1, dt * 8);
 
     if (Number.isFinite(c.speed) && c.speed !== c._lastSyncedV) {
       c.v = Math.max(0, c.speed);
@@ -2822,10 +2813,7 @@ export class CityTraffic {
   _writeInstances(showPeds) {
     const counts = new Array(this.carMeshes.length).fill(0);
     const m4 = this.m4, q = this.q, eul = this.eul, v3 = this.v3, s3 = this.s3;
-    const lights = this.uniforms.uLights.value;
-    const cones = this.headlightCones;
-    const showCones = lights > 0.15 && Boolean(cones);
-    let coneCount = 0;
+    s3.set(1, 1, 1);
     for (const c of this.cars) {
       if (!c.active) continue;
       const cm = this.carMeshes[c.type];
@@ -2833,7 +2821,6 @@ export class CityTraffic {
       eul.set(c.rpitch + (c.xPitch || 0), c.ryaw, (c.xRoll || 0) + (c.dPose ? 0 : c.rroll || 0), 'YXZ'); // [car-explosions] spin [traffic-fix] body roll
       q.setFromEuler(eul);
       v3.set(c.rx, c.ry + 0.02 + (c.xLift || 0), c.rz);
-      s3.set(1, 1, 1);
       m4.compose(v3, q, s3);
       cm.mesh.setMatrixAt(i, m4);
       const pa = cm.iPaint.array;
@@ -2842,24 +2829,6 @@ export class CityTraffic {
       else pa[i * 4 + 3] = 0;
       const ch = c.kWreck ? 1 : (c.dChar || 0); // [car-explosions] negative iBrake = char amount (dark, lights off)
       cm.iBrake.array[i] = ch > 0 ? -ch : c.brake; // [kaiju]
-      if (showCones && ch <= 0.5 && !c.dPose && !(c.dState >= 2) && coneCount < MAX_CARS) {
-        const fx = Math.sin(c.ryaw), fz = Math.cos(c.ryaw);
-        eul.set(-Math.atan(c.slope || 0), c.ryaw, 0, 'YXZ');
-        q.setFromEuler(eul);
-        v3.set(c.rx + fx * (c.len * 0.5), c.y + 0.08, c.rz + fz * (c.len * 0.5));
-        s3.set(Math.max(5.5, (c.wid || 2.0) * 3.0), 1, 12.0 + c.len * 0.5);
-        m4.compose(v3, q, s3);
-        cones.setMatrixAt(coneCount++, m4);
-      }
-    }
-    s3.set(1, 1, 1);
-    if (cones) {
-      cones.count = showCones ? coneCount : 0;
-      cones.visible = showCones && coneCount > 0;
-      if (cones.visible) {
-        cones.material.opacity = 0.42 * clamp((lights - 0.15) / 0.85, 0, 1);
-        cones.instanceMatrix.needsUpdate = true;
-      }
     }
     for (let t = 0; t < this.carMeshes.length; t++) {
       const cm = this.carMeshes[t];
@@ -2961,51 +2930,14 @@ export class CityTraffic {
   }
 
   _lightsLevel() {
-    const app = this.app;
-    const atmo = app && app.atmosphere;
-    let weatherFloor = 0;
-    if (atmo) {
-      const hasNumericW = Number.isFinite(atmo.rain) || Number.isFinite(atmo.snow) || Number.isFinite(atmo.fog);
-      if (hasNumericW) {
-        const wSev = Math.max(atmo.rain || 0, atmo.snow || 0, atmo.fog || 0);
-        if (wSev >= 0.5) weatherFloor = clamp(0.35 + (wSev - 0.5) * 0.25, 0.35, 0.48);
-        else if (wSev > 0.2) weatherFloor = clamp((wSev - 0.2) / 0.3, 0, 1) * 0.35;
-      } else if (atmo.weather === 'rain' || atmo.weather === 'fog' || atmo.weather === 'snow') {
-        weatherFloor = 0.38;
-      }
-    } else if (!daylight.__stub && typeof daylight.getWeather === 'function') {
-      const w = daylight.getWeather();
-      if (w === 'rain' || w === 'fog' || w === 'snow') weatherFloor = 0.38;
-    }
-
-    if (atmo) {
-      const h = (atmo.targetHour !== null && Number.isFinite(atmo.targetHour))
-        ? atmo.targetHour
-        : atmo.hour;
-      if (Number.isFinite(h)) {
-        const hr = ((h % 24) + 24) % 24;
-        let level = 0;
-        if (hr >= 19.5 || hr < 5.5) {
-          level = 1;
-        } else if (hr < 7.5) {
-          const t = clamp((hr - 5.5) / 2.0, 0, 1);
-          level = 1 - t * t * (3 - 2 * t);
-        } else if (hr >= 17.5) {
-          const t = clamp((hr - 17.5) / 2.0, 0, 1);
-          level = t * t * (3 - 2 * t);
-        }
-        return Math.max(level, weatherFloor);
-      }
-    }
     if (!daylight.__stub) {
       try {
         if (daylight.isNight()) return 1;
-        return Math.max(clamp((0.65 - daylight.getDaylight()) / 0.5, 0, 1), weatherFloor);
+        return clamp((0.65 - daylight.getDaylight()) / 0.5, 0, 1);
       } catch (_) { /* fall through */ }
     }
-    const idx = app ? (app.timePresetIdx | 0) : 0; // TIME_PRESET_ORDER: noon, sunset, night, overcast
-    const presetLevel = idx === 2 ? 1 : idx === 1 ? 0.45 : idx === 3 ? 0.25 : 0;
-    return Math.max(presetLevel, weatherFloor);
+    const idx = this.app.timePresetIdx | 0; // TIME_PRESET_ORDER: noon, sunset, night, overcast
+    return idx === 2 ? 1 : idx === 1 ? 0.45 : idx === 3 ? 0.25 : 0;
   }
 
   update(dt, playerPos, loadedChunks, impactSources = null) {

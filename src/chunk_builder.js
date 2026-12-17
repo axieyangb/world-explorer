@@ -3653,7 +3653,7 @@ function createBuildingBuildTask(buildings, ox, oz, bldgGroup, mats, buildingCol
       hw: (seg.width || 8) * 0.5, // [roofs] yards: front setback from the carriageway
     });
   }
-  const getEdgeGroundY = (lx, lz) => Math.max(getBeijingTerrainElevation(ox + lx, oz + lz), getChunkTerrainMeshElevation(ox + lx, oz + lz) + 0.35);
+  const getEdgeGroundY = (lx, lz) => getBeijingTerrainElevation(ox + lx, oz + lz);
   const roofCtx = createRoofContext(roofOpts, ox, oz, localRoads, getEdgeGroundY, buildings); // [roofs]
 
   // Pre-collect named road segment midpoints (sampled at >= 20m spacing per road name) so nearest-road lookup is fast
@@ -3854,53 +3854,16 @@ function createBuildingBuildTask(buildings, ox, oz, bldgGroup, mats, buildingCol
         const cz = (minZ + maxZ) * 0.5;
         const wx = ox + cx;
         const wz = oz + cz;
-        const sampleBldgTerrainY = (px, pz) =>
-          Math.max(getBeijingTerrainElevation(px, pz), getChunkTerrainMeshElevation(px, pz) + 0.35);
-        const sampleBldgFloorY = (px, pz) =>
-          Math.min(getBeijingTerrainElevation(px, pz), getChunkTerrainMeshElevation(px, pz) + 0.35);
-        const terrainY = sampleBldgTerrainY(wx, wz);
-        // Sample centroid, AABB corners, footprint vertices & edge midpoints (plus interior grid for wide footprints)
-        // so buildings on steep mountain slopes extend below the lowest point and stay cleanly above terrain triangles.
-        let minCornerY = Math.min(
-          sampleBldgFloorY(wx, wz),
-          sampleBldgFloorY(ox + minX, oz + minZ),
-          sampleBldgFloorY(ox + maxX, oz + minZ),
-          sampleBldgFloorY(ox + minX, oz + maxZ),
-          sampleBldgFloorY(ox + maxX, oz + maxZ)
-        );
-        let maxTerrainY = Math.max(
-          terrainY,
-          sampleBldgTerrainY(ox + minX, oz + minZ),
-          sampleBldgTerrainY(ox + maxX, oz + minZ),
-          sampleBldgTerrainY(ox + minX, oz + maxZ),
-          sampleBldgTerrainY(ox + maxX, oz + maxZ)
-        );
-        for (let k = 0; k < normFlatOuter.length; k += 2) {
-          const vx0 = normFlatOuter[k], vz0 = normFlatOuter[k + 1];
-          const vx1 = normFlatOuter[(k + 2) % normFlatOuter.length], vz1 = normFlatOuter[(k + 3) % normFlatOuter.length];
-          const mx = (vx0 + vx1) * 0.5, mz = (vz0 + vz1) * 0.5;
-          const f0 = sampleBldgFloorY(ox + vx0, oz + vz0);
-          const fm = sampleBldgFloorY(ox + mx, oz + mz);
-          if (f0 < minCornerY) minCornerY = f0;
-          if (fm < minCornerY) minCornerY = fm;
-          const t0 = sampleBldgTerrainY(ox + vx0, oz + vz0);
-          const tm = sampleBldgTerrainY(ox + mx, oz + mz);
-          if (t0 > maxTerrainY) maxTerrainY = t0;
-          if (tm > maxTerrainY) maxTerrainY = tm;
-        }
-        if (maxX - minX > 24.0 || maxZ - minZ > 24.0) {
-          for (const fx of [0.25, 0.5, 0.75]) {
-            for (const fz of [0.25, 0.5, 0.75]) {
-              const px = ox + minX + (maxX - minX) * fx;
-              const pz = oz + minZ + (maxZ - minZ) * fz;
-              const fi = sampleBldgFloorY(px, pz);
-              const ti = sampleBldgTerrainY(px, pz);
-              if (fi < minCornerY) minCornerY = fi;
-              if (ti > maxTerrainY) maxTerrainY = ti;
-            }
-          }
-        }
-        const topTerrainY = maxTerrainY;
+        const terrainY = getBeijingTerrainElevation(wx, wz);
+        // Sample the 4 footprint bbox corners so buildings on mountain slopes extend their foundation below the lowest downhill corner
+        // AND raise their roof above the highest uphill corner (`maxCornerY`) so no building is ever buried inside a mountain slope
+        const c00 = getBeijingTerrainElevation(ox + minX, oz + minZ);
+        const c10 = getBeijingTerrainElevation(ox + maxX, oz + minZ);
+        const c01 = getBeijingTerrainElevation(ox + minX, oz + maxZ);
+        const c11 = getBeijingTerrainElevation(ox + maxX, oz + maxZ);
+        const minCornerY = Math.min(terrainY, c00, c10, c01, c11);
+        const maxCornerY = Math.max(terrainY, c00, c10, c01, c11);
+        const topTerrainY = maxCornerY > terrainY + 0.35 ? maxCornerY : terrainY;
         // Deterministic per-building/part micro-offsets prevent coplanar Z-fighting between parent `building` and nested `building:part`
         const bHash = (((osmId * 2654435761) ^ (i * 1597334677)) >>> 0);
         const hMicroOffset = (isPart ? 0.22 : 0.0) + ((bHash % 509) / 509.0) * 0.24;

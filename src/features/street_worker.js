@@ -965,65 +965,25 @@ export function computeStreetFeatures(root, data, ox, oz, worldOrigin, mats, isP
       const sw = 0.45, pitch = 1.0;
       const nStr = Math.max(2, Math.floor(((hw - 0.4) * 2) / pitch));
       const start = -((nStr - 1) * pitch) / 2;
-      const baseC0Y = roadY(arm.id, arm.cls, node.x + ax * c0, node.z + az * c0);
-      const isGroundArm = Math.abs(
-        baseC0Y - (getBeijingTerrainElevation(ox + node.x + ax * c0, oz + node.z + az * c0) + (Y_BIAS[arm.cls] || 0.43))
-      ) < 0.8;
-      const cwSurfaceY = (px, pz, refY) => {
-        let y = Math.max(refY, roadY(arm.id, arm.cls, px, pz));
-        const list = segGrid.query(px, pz);
-        for (let si = 0; si < list.length; si++) {
-          const s = list[si];
-          if (s.id === arm.id || s.bridge) continue;
-          const t = Math.max(0, Math.min(1, ((px - s.x1) * s.dx + (pz - s.z1) * s.dz) / s.len));
-          const sy = s.y1 + (s.y2 - s.y1) * t;
-          if (Math.abs(sy - refY) > 1.5) continue;
-          const sx = s.x1 + (s.x2 - s.x1) * t, sz = s.z1 + (s.z2 - s.z1) * t;
-          if ((px - sx) * (px - sx) + (pz - sz) * (pz - sz) <= (s.hw + 0.15) * (s.hw + 0.15) && sy > y) y = sy;
-        }
-        if (isGroundArm) {
-          const ty = getBeijingTerrainElevation(ox + px, oz + pz) + (Y_BIAS[arm.cls] || 0.43);
-          if (ty > y) y = ty;
-        }
-        return y;
-      };
-      const cm = (c0 + c1) * 0.5;
-      const cwStations = [c0, cm, c1];
-      const cwCenterY = cwStations.map((cd) => {
-        const ref = roadY(arm.id, arm.cls, node.x + ax * cd, node.z + az * cd);
-        return cwSurfaceY(node.x + ax * cd, node.z + az * cd, ref);
-      });
+      const y0 = roadY(arm.id, arm.cls, node.x + ax * c0, node.z + az * c0) + 0.035;
+      const y1 = roadY(arm.id, arm.cls, node.x + ax * c1, node.z + az * c1) + 0.035;
       for (let k = 0; k < nStr; k++) {
         const o = start + k * pitch;
         const pa = o - sw * 0.5, pb = o + sw * 0.5;
-        let prevXa, prevZa, prevYa, prevXb, prevZb, prevYb;
-        for (let si = 0; si < cwStations.length; si++) {
-          const cd = cwStations[si];
-          const refY = cwCenterY[si];
-          const cx = node.x + ax * cd, cz = node.z + az * cd;
-          const ym = cwSurfaceY(cx + rx * o, cz + rz * o, refY);
-          const xa = cx + rx * pa, za = cz + rz * pa;
-          const xb = cx + rx * pb, zb = cz + rz * pb;
-          const ya = Math.max(refY, ym, cwSurfaceY(xa, za, refY)) + 0.048;
-          const yb = Math.max(refY, ym, cwSurfaceY(xb, zb, refY)) + 0.048;
-          if (si > 0) {
-            lines.quad(
-              prevXb, prevYb, prevZb,
-              xb, yb, zb,
-              xa, ya, za,
-              prevXa, prevYa, prevZa,
-              WHITE
-            );
-          }
-          prevXa = xa; prevZa = za; prevYa = ya;
-          prevXb = xb; prevZb = zb; prevYb = yb;
-        }
+        lines.quad(
+          node.x + ax * c0 + rx * pb, y0, node.z + az * c0 + rz * pb,
+          node.x + ax * c1 + rx * pb, y1, node.z + az * c1 + rz * pb,
+          node.x + ax * c1 + rx * pa, y1, node.z + az * c1 + rz * pa,
+          node.x + ax * c0 + rx * pa, y0, node.z + az * c0 + rz * pa,
+          WHITE
+        );
       }
 
       const inboundSign = style.left ? 1 : -1;
       const outboundOnly = arm.oneway && arm.forward;
       const inboundOnly = arm.oneway && !arm.forward;
       const sl = c1 + 1.8;
+      const ys = roadY(arm.id, arm.cls, node.x + ax * sl, node.z + az * sl) + 0.035;
       const isMinorUnsignalizedApproach = !signalized && (
         arm.cls === 'residential' || arm.cls === 'tertiary' || arm.cls === 'unclassified' || arm.cls === 'living_street'
       );
@@ -1031,20 +991,11 @@ export function computeStreetFeatures(root, data, ox, oz, worldOrigin, mats, isP
       if (!outboundOnly) {
         const oa = inboundOnly ? -hw + 0.2 : inboundSign > 0 ? 0.15 : -hw + 0.2;
         const ob = inboundOnly ? hw - 0.2 : inboundSign > 0 ? hw - 0.2 : -0.15;
-        const slMid = (oa + ob) * 0.5;
-        const refS0 = roadY(arm.id, arm.cls, node.x + ax * sl, node.z + az * sl);
-        const refS1 = roadY(arm.id, arm.cls, node.x + ax * (sl + 0.45), node.z + az * (sl + 0.45));
-        const ym0 = cwSurfaceY(node.x + ax * sl + rx * slMid, node.z + az * sl + rz * slMid, refS0);
-        const ym1 = cwSurfaceY(node.x + ax * (sl + 0.45) + rx * slMid, node.z + az * (sl + 0.45) + rz * slMid, refS1);
-        const ysa0 = Math.max(refS0, ym0, cwSurfaceY(node.x + ax * sl + rx * oa, node.z + az * sl + rz * oa, refS0)) + 0.048;
-        const ysb0 = Math.max(refS0, ym0, cwSurfaceY(node.x + ax * sl + rx * ob, node.z + az * sl + rz * ob, refS0)) + 0.048;
-        const ysa1 = Math.max(refS1, ym1, cwSurfaceY(node.x + ax * (sl + 0.45) + rx * oa, node.z + az * (sl + 0.45) + rz * oa, refS1)) + 0.048;
-        const ysb1 = Math.max(refS1, ym1, cwSurfaceY(node.x + ax * (sl + 0.45) + rx * ob, node.z + az * (sl + 0.45) + rz * ob, refS1)) + 0.048;
         lines.quad(
-          node.x + ax * sl + rx * ob, ysb0, node.z + az * sl + rz * ob,
-          node.x + ax * (sl + 0.45) + rx * ob, ysb1, node.z + az * (sl + 0.45) + rz * ob,
-          node.x + ax * (sl + 0.45) + rx * oa, ysa1, node.z + az * (sl + 0.45) + rz * oa,
-          node.x + ax * sl + rx * oa, ysa0, node.z + az * sl + rz * oa,
+          node.x + ax * sl + rx * ob, ys, node.z + az * sl + rz * ob,
+          node.x + ax * (sl + 0.45) + rx * ob, ys, node.z + az * (sl + 0.45) + rz * ob,
+          node.x + ax * (sl + 0.45) + rx * oa, ys, node.z + az * (sl + 0.45) + rz * oa,
+          node.x + ax * sl + rx * oa, ys, node.z + az * sl + rz * oa,
           WHITE
         );
 
@@ -1072,26 +1023,15 @@ export function computeStreetFeatures(root, data, ox, oz, worldOrigin, mats, isP
             const nLanes = Math.max(1, Math.min(4, tagged, Math.floor(spanLat / 2.5)));
             const laneW = spanLat / nLanes;
             const aw = Math.min(2.2, laneW * 0.72);
-            const allowOnlyText = region === 'us' || region === 'uk' || region === 'au';
             for (let li = 0; li < nLanes; li++) {
               const leftmost = li === nLanes - 1, rightmost = li === 0;
               let cell = DECAL_CELLS.STENCIL_ARROW_STRAIGHT, mirror = false;
               if (nLanes === 1) {
                 cell = DECAL_CELLS.STENCIL_ARROW_COMBO; mirror = style.left; // curb-side turn + straight
               } else if (leftmost) {
-                if (style.left) {
-                  cell = DECAL_CELLS.STENCIL_ARROW_COMBO; mirror = true;
-                } else if (allowOnlyText) {
-                  cell = DECAL_CELLS.STENCIL_ONLY_LEFT;
-                } else {
-                  cell = DECAL_CELLS.STENCIL_ARROW_COMBO; mirror = true;
-                }
+                if (style.left) { cell = DECAL_CELLS.STENCIL_ARROW_COMBO; mirror = true; } else cell = DECAL_CELLS.STENCIL_ONLY_LEFT;
               } else if (rightmost) {
-                if (style.left) {
-                  cell = allowOnlyText ? DECAL_CELLS.STENCIL_ONLY_RIGHT : DECAL_CELLS.STENCIL_ARROW_COMBO;
-                } else {
-                  cell = DECAL_CELLS.STENCIL_ARROW_COMBO;
-                }
+                cell = style.left ? DECAL_CELLS.STENCIL_ONLY_RIGHT : DECAL_CELLS.STENCIL_ARROW_COMBO;
               }
               const q = oa + laneW * (li + 0.5);
               decals.add(node.x + ax * arrowDist + rx * q, node.z + az * arrowDist + rz * q, -ax, -az, aw, 3.3, cell, sampleArmY, mirror);

@@ -426,12 +426,6 @@ class WorldExplorerApp {
     this.camYawOffset = 0;
     this.camPitch = 0.20;
     this.camPivot = this.pos.clone();
-    this._camPivotInit = false;
-    this._camPivotH = null;
-    this._camDist = null;
-    this._camLookAhead = null;
-    this._camLatLead = 0;
-    this._camBank = 0;
     this.walkVelY = 0;
     this.heliSpeed = 0;
     this.heliStrafeSpeed = 0;
@@ -513,7 +507,7 @@ class WorldExplorerApp {
     this._demGen = 0;
     try {
       const isHttp = window.location.protocol === "http:" || window.location.protocol === "https:";
-      const workerUrl = window.__CHUNK_WORKER_BLOB_URL__ || (isHttp ? "src/chunk_worker.js?v=20261216_r1" : null);
+      const workerUrl = window.__CHUNK_WORKER_BLOB_URL__ || (isHttp ? "src/chunk_worker.js?v=20261207_r1" : null);
       if (!workerUrl) return;
       const opts = window.__CHUNK_WORKER_BLOB_URL__ ? undefined : { type: "module" };
       for (let i = 0; i < CHUNK_WORKERS; i++) {
@@ -720,7 +714,7 @@ class WorldExplorerApp {
     const qModeNorm = qModeRaw === "fly" ? "helicopter" : qModeRaw;
     const validModes = new Set(["walk", "drive", "boat", "helicopter", "airliner", "kaiju"]);
     const qMode = validModes.has(qModeNorm) ? qModeNorm : "helicopter";
-    const deferredMode = (qMode === "airliner" || qMode === "kaiju" || qMode === "boat") ? qMode : null;
+    const deferredMode = (qMode === "airliner" || qMode === "kaiju") ? qMode : null;
     this._applyingStartupMode = true;
     this.setMode(deferredMode ? "helicopter" : qMode);
     window.__loading?.set(45, "Finding your starting point…");
@@ -1073,28 +1067,19 @@ class WorldExplorerApp {
     const [cx, cz] = this.worldToChunk(this.pos.x, this.pos.z);
     let bestS = null;
     let bestScore = 300;
-    let bestWalkS = null;
-    let bestWalkDist = 55;
     const isDriveMode = this.mode === "drive";
-    const isWalkMode = this.mode === "walk";
     const nonCar = new Set(["footway", "steps", "cycleway", "path", "pedestrian", "track", "bridleway"]);
-    const walkPreferred = new Set(["footway", "pedestrian", "path"]);
     for (let dx = -1; dx <= 1; dx++) {
       for (let dz = -1; dz <= 1; dz++) {
         const chunk = this.loadedChunks.get(`${cx + dx},${cz + dz}`);
         if (!chunk || !chunk.userData.roadSegments) continue;
         for (const s of chunk.userData.roadSegments) {
           if (s.tunnel) continue;
-          if (isDriveMode ? nonCar.has(s.cls) : (s.cls === "steps" || s.cls === "cycleway")) continue;
+          if (isDriveMode ? nonCar.has(s.cls) : (s.cls === "footway" || s.cls === "steps" || s.cls === "cycleway")) continue;
           const mx = (s.x1 + s.x2) * 0.5;
           const mz = (s.z1 + s.z2) * 0.5;
-          const rawDist = Math.hypot(mx - targetX, mz - targetZ);
-          if (isWalkMode && walkPreferred.has(s.cls) && rawDist < bestWalkDist) {
-            bestWalkDist = rawDist;
-            bestWalkS = s;
-          }
           const pen = (isDriveMode && (s.cls === "service" || s.cls === "living_street") ? 45 : 0) + (s.bridge ? 25 : 0);
-          const d = rawDist + pen;
+          const d = Math.hypot(mx - targetX, mz - targetZ) + pen;
           if (d < bestScore) {
             bestScore = d;
             bestS = s;
@@ -1102,7 +1087,6 @@ class WorldExplorerApp {
         }
       }
     }
-    const spawnSeg = (isWalkMode && bestWalkS) ? bestWalkS : bestS;
     // If teleporting directly to the Hollywood Sign on Mount Lee, position on the south viewing ridge facing North
     // at the front of the sign (since Mt Lee Dr is behind the ridge on the north side).
     const isHollywoodSignJump = Math.hypot(numLat - 34.1341, numLon - -118.3215) < 0.0025;
@@ -1117,43 +1101,16 @@ class WorldExplorerApp {
       this.camPivot.copy(this.pos);
       if (!this.parkedCars.isParked(this.vehicleMesh)) this.vehicleMesh.position.copy(this.pos);
       this.avatarMesh.position.copy(this.pos);
-    } else if (spawnSeg) {
-      const namedSeg = (spawnSeg.name ? spawnSeg : bestS) || spawnSeg;
-      this.currentRoadName = streetName || namedSeg.name || this.currentRoadName;
-      this._noteRoadZh(namedSeg);
+    } else if (bestS) {
+      this.currentRoadName = streetName || bestS.name || this.currentRoadName;
+      this._noteRoadZh(bestS);
       if (this.mode !== "helicopter") {
         this.pos.set(
-          (spawnSeg.x1 + spawnSeg.x2) * 0.5,
-          (spawnSeg.y1 + spawnSeg.y2) * 0.5 + 0.03,
-          (spawnSeg.z1 + spawnSeg.z2) * 0.5
+          (bestS.x1 + bestS.x2) * 0.5,
+          (bestS.y1 + bestS.y2) * 0.5 + 0.03,
+          (bestS.z1 + bestS.z2) * 0.5
         );
-        if (isWalkMode && !nonCar.has(spawnSeg.cls)) {
-          const hw = (spawnSeg.width || 6.0) * 0.5;
-          const segDx = spawnSeg.x2 - spawnSeg.x1;
-          const segDz = spawnSeg.z2 - spawnSeg.z1;
-          const segLen = Math.hypot(segDx, segDz) || 1;
-          const rx = -segDz / segLen;
-          const rz = segDx / segLen;
-          const sideOffset = spawnSeg.bridge ? Math.max(0, hw - 0.55) : hw + 1.35;
-          if (sideOffset > 0.25) {
-            const toTargetDot = (targetX - this.pos.x) * rx + (targetZ - this.pos.z) * rz;
-            const signs = toTargetDot >= 0 ? [1, -1] : [-1, 1];
-            for (const sgn of signs) {
-              const cxSide = this.pos.x + rx * sgn * sideOffset;
-              const czSide = this.pos.z + rz * sgn * sideOffset;
-              const inWater = this.water && (this.water.isPointInWater?.(cxSide, czSide) || this.water.isWaterAt?.(cxSide, czSide));
-              const inBldg = this.collision && this.collision.insideAny(cxSide, czSide, this.pos.y + 0.6);
-              if (!inWater && !inBldg) {
-                this.pos.x = cxSide;
-                this.pos.z = czSide;
-                const terrY = getBeijingTerrainElevation(cxSide, czSide);
-                this.pos.y = Math.max(this.pos.y, terrY + 0.12);
-                break;
-              }
-            }
-          }
-        }
-        const roadYaw = Math.atan2(spawnSeg.x2 - spawnSeg.x1, spawnSeg.z2 - spawnSeg.z1);
+        const roadYaw = Math.atan2(bestS.x2 - bestS.x1, bestS.z2 - bestS.z1);
         const distToTarget = Math.hypot(targetX - this.pos.x, targetZ - this.pos.z);
         if (this.mode === "drive") {
           const dirScore = (ang) => {
@@ -1167,10 +1124,10 @@ class WorldExplorerApp {
             return sc;
           };
           const sA = dirScore(roadYaw);
-          const sB = spawnSeg.oneway ? -Infinity : dirScore(roadYaw + Math.PI);
-          if (!spawnSeg.oneway && sB > sA) {
+          const sB = bestS.oneway ? -Infinity : dirScore(roadYaw + Math.PI);
+          if (!bestS.oneway && sB > sA) {
             this.yaw = roadYaw + Math.PI;
-          } else if (!spawnSeg.oneway && sA === sB && distToTarget > 8.0) {
+          } else if (!bestS.oneway && sA === sB && distToTarget > 8.0) {
             const toTargetYaw = Math.atan2(targetX - this.pos.x, targetZ - this.pos.z);
             this.yaw = Math.cos(roadYaw - toTargetYaw) < 0 ? roadYaw + Math.PI : roadYaw;
           } else {
@@ -2302,14 +2259,8 @@ class WorldExplorerApp {
       plane.roll = 0;
       plane.throttle = 0.72;
       plane._syncOrientation();
+      this.camPivot.copy(this.pos);
     }
-    this.camPivot.copy(this.pos);
-    this._camPivotInit = false;
-    this._camPivotH = null;
-    this._camDist = null;
-    this._camLookAhead = null;
-    this._camLatLead = 0;
-    this._camBank = 0;
   }
 
   _angleDiff(from, to) {
@@ -3351,33 +3302,14 @@ class WorldExplorerApp {
       const targetZ = this.pos.z - Math.cos(viewYaw) * back;
       this.camera.position.set(targetX, targetY, targetZ);
       this.camera.lookAt(this.pos.x, this.pos.y, this.pos.z);
-      this.camPivot.copy(this.pos);
-      this._camPivotInit = false;
-      this._camBank = 0;
-      this._camLatLead = 0;
     } else {
-      const safeDt = Math.max(0.001, Math.min(dt || 0.016, 0.1));
+      this.camPivot.copy(this.pos);
       const isWalk = this.mode === "walk";
       const inFreefallCam = isWalk && this.isInFreefall();
       const isHeli = this.mode === "helicopter";
       const isAirliner = this.mode === "airliner";
       const isBoat = this.mode === "boat";
-      if (isHeli && this.heli) {
-        this.camPivot.copy(this.pos);
-        this.heli.cameraPivot(this.camPivot, dt); // feature/heli-gta: lagged chase pivot
-        this._camPivotInit = true;
-      } else if (!this._camPivotInit || this.camPivot.distanceTo(this.pos) > 35) {
-        this.camPivot.copy(this.pos);
-        this._camPivotInit = true;
-      } else {
-        const kY = inFreefallCam ? 8 : isWalk ? 11 : (isBoat || isAirliner) ? 14 : 16;
-        const kXZ = (isWalk || isBoat || isAirliner) ? 28 : 24;
-        const aY = 1 - Math.exp(-kY * safeDt);
-        const aXZ = 1 - Math.exp(-kXZ * safeDt);
-        this.camPivot.x += (this.pos.x - this.camPivot.x) * aXZ;
-        this.camPivot.z += (this.pos.z - this.camPivot.z) * aXZ;
-        this.camPivot.y += (this.pos.y - this.camPivot.y) * aY;
-      }
+      if (isHeli && this.heli) this.heli.cameraPivot(this.camPivot, dt); // feature/heli-gta: lagged chase pivot
       const spec = VEHICLE_SPECS[this.vehicleIdx];
       const isBus = !isWalk && !isHeli && !isAirliner && !isBoat && spec && spec.id === "bus";
       const isUtility = !isWalk && !isHeli && !isAirliner && !isBoat && spec && (spec.id === "ambulance" || spec.id === "tow_truck" || spec.id === "cybertruck");
@@ -3396,8 +3328,8 @@ class WorldExplorerApp {
                   : isUtility
                     ? this.camMode === "street" ? 8.2 : 15.2
                     : this.camMode === "street" ? 6.8 : 13.5;
-      const targetBaseDist = rawBaseDist * (this.camZoom || 1.0);
-      const targetPivotH = isAirliner
+      const baseDist = rawBaseDist * (this.camZoom || 1.0);
+      const pivotH = isAirliner
         ? 6.8
         : isBoat
           ? 3.3
@@ -3412,17 +3344,6 @@ class WorldExplorerApp {
                 : isUtility
                   ? this.camMode === "street" ? 2.05 : 2.35
                   : this.camMode === "street" ? 1.65 : 1.95;
-      const targetLookAhead = isAirliner ? 6.0 : isBoat ? 8.5 : isHeli ? 10.5 : inFreefallCam ? 0.35 : isWalk ? 4.5 : isBus ? 9.0 : 6.5;
-      const blendA = 1 - Math.exp(-7.5 * safeDt);
-      if (this._camPivotH == null || !Number.isFinite(this._camPivotH)) this._camPivotH = targetPivotH;
-      else this._camPivotH += (targetPivotH - this._camPivotH) * blendA;
-      if (this._camDist == null || !Number.isFinite(this._camDist)) this._camDist = targetBaseDist;
-      else this._camDist += (targetBaseDist - this._camDist) * blendA;
-      if (this._camLookAhead == null || !Number.isFinite(this._camLookAhead)) this._camLookAhead = targetLookAhead;
-      else this._camLookAhead += (targetLookAhead - this._camLookAhead) * blendA;
-      const baseDist = this._camDist;
-      const pivotH = this._camPivotH;
-      const lookAhead = this._camLookAhead;
       const isTank = this.isDrivingTank();
       const minPitch = isWalk ? -0.85 : (isTank || isAirliner) ? -0.65 : 0.05;
       const pitch = THREE.MathUtils.clamp(this.camPitch, minPitch, 1.18);
@@ -3450,40 +3371,13 @@ class WorldExplorerApp {
       const camY = Math.max(minCamY, rawCamY);
 
       this.camera.position.set(camX, camY, camZ);
-      const inGroundedDriveChase = this.mode === "drive" && this.isGrounded && this.camMode === "chase";
-      const targetLatLead = inGroundedDriveChase
-        ? THREE.MathUtils.clamp((this.steerAngle || 0) * 1.4 + (this._driveLatVel || 0) * 0.04, -0.6, 0.6)
-        : 0;
-      const latLeadA = 1 - Math.exp(-8.0 * safeDt);
-      this._camLatLead = (this._camLatLead || 0) + (targetLatLead - (this._camLatLead || 0)) * latLeadA;
+      const lookAhead = isAirliner ? 6.0 : isBoat ? 8.5 : isHeli ? 10.5 : inFreefallCam ? 0.35 : isWalk ? 4.5 : isBus ? 9.0 : 6.5;
       const lookY = isAirliner ? (this.camPivot.y + 4.8) : isBoat ? (this.camPivot.y + 2.1) : (this.camPivot.y + pivotH);
-      const perpX = Math.cos(viewYaw);
-      const perpZ = -Math.sin(viewYaw);
       this.camera.lookAt(
-        this.camPivot.x + Math.sin(viewYaw) * lookAhead + perpX * this._camLatLead,
+        this.camPivot.x + Math.sin(viewYaw) * lookAhead,
         lookY,
-        this.camPivot.z + Math.cos(viewYaw) * lookAhead + perpZ * this._camLatLead
+        this.camPivot.z + Math.cos(viewYaw) * lookAhead
       );
-      if (this.mode !== "drive" || this.camMode !== "chase" || this._prefersReducedMotion()) {
-        this._camBank = 0;
-      } else {
-        const maxBankSpd = (spec && spec.maxSpeed) || 50;
-        const bankSpeedRatio = Math.min(1, Math.abs(this.speed || 0) / maxBankSpd);
-        const driftSlip = this._driveDriftSlip || 0;
-        const driftSign = Math.abs(this._driveLatVel || 0) > 0.05
-          ? -Math.sign(this._driveLatVel)
-          : Math.sign(this.steerAngle || 0);
-        const targetBank = THREE.MathUtils.clamp(
-          ((this.steerAngle || 0) * bankSpeedRatio + driftSign * driftSlip * 0.4) * 0.22,
-          -0.035,
-          0.035
-        );
-        const bankA = 1 - Math.exp(-8.5 * safeDt);
-        this._camBank = (this._camBank || 0) + (targetBank - (this._camBank || 0)) * bankA;
-        if (Math.abs(this._camBank) > 1e-5) {
-          this.camera.rotateZ(this._camBank);
-        }
-      }
       if (isHeli && this.heli && !this._prefersReducedMotion()) this.heli.cameraShake(this.camera, dt);
     }
 
@@ -3553,18 +3447,8 @@ class WorldExplorerApp {
       }
     }
     const roadRaw = this.currentRoadName || t("urban_road_fallback");
+    const streetText = this._roadDisplayName(roadRaw);
     const cityText = translateCityName(this.currentCityName || "Beijing, CN");
-    let streetText;
-    if (this.mode === "boat") {
-      const isZh = getLang() === "zh";
-      const cityBase = cityText.split(",")[0].trim();
-      const nearCoast = Boolean(this.seaState && this.seaState.isCoastal) || Math.hypot(this.pos.x, this.pos.z) < 5500;
-      streetText = isZh
-        ? (nearCoast && cityBase ? `${cityBase} 港湾` : "海域")
-        : (nearCoast && cityBase ? `${cityBase} Harbour` : "Open Water");
-    } else {
-      streetText = this._roadDisplayName(roadRaw);
-    }
 
     const wo = this.worldOrigin;
     const liveLat = (wo && wo.mPerDegLat) ? (wo.centerLat - this.pos.z / wo.mPerDegLat) : (this.currentLat || 0);
@@ -4112,7 +3996,7 @@ class WorldExplorerApp {
       else this.pos.y = getBeijingTerrainElevation(this.pos.x, this.pos.z) + 0.22;
       this.vehicleMesh.position.copy(this.pos);
       this.vehicleMesh.rotation.y = this.yaw;
-      if (prevMode !== "walk" || this.camPivot.distanceTo(this.pos) > 35) this.camPivot.copy(this.pos);
+      this.camPivot.copy(this.pos);
     } else if (newMode === "walk") {
       this.avatarMesh.visible = true;
       if (!this.parkedCars.isParked(this.vehicleMesh)) this.vehicleMesh.visible = false; // [parked-cars]
@@ -4165,7 +4049,7 @@ class WorldExplorerApp {
       }
       this.avatarMesh.position.copy(this.pos);
       this.avatarMesh.rotation.set(0, this.yaw, 0);
-      if (prevMode !== "drive" || this.camPivot.distanceTo(this.pos) > 35) this.camPivot.copy(this.pos);
+      this.camPivot.copy(this.pos);
     } else if (newMode === "airliner") {
       this.avatarMesh.visible = false;
       if (!this.parkedCars.isParked(this.vehicleMesh)) this.vehicleMesh.visible = false;
@@ -5553,41 +5437,28 @@ class WorldExplorerApp {
     const approachFactor = THREE.MathUtils.clamp(distToDest / 45.0, 0.28, 1.0);
     let targetFsdSpeed = Math.min(spec.maxSpeed * 0.76, Math.min(26.0, classSpeedLimit)) * cornerFactor * turnLookFactor * approachFactor;
 
-    // Traffic signal compliance: smoothly brake to stop behind stop bar on red signal facing our approach
+    // Traffic signal compliance: smoothly brake to stop at stop line on red signal facing intersection
     let redSignalBraking = false;
-    let redSignalHold = false;
     const sigs = this.signals;
     if (sigs && sigs.length > 0) {
-      let bestRedFwd = Infinity;
       for (let si = 0; si < sigs.length; si++) {
         const s = sigs[si];
         const dx = s.x - this.pos.x, dz = s.z - this.pos.z;
         const fwd = dx * sinY + dz * cosY;
         const lat = -dx * cosY + dz * sinY;
-        if (fwd >= 1.0 && fwd <= 34.0 && Math.abs(lat) < 7.5 && fwd < bestRedFwd) {
-          if (Number.isFinite(s.c) && Number.isFinite(s.s)) {
-            const faceDot = sinY * s.c - cosY * s.s;
-            if (faceDot > -0.45) continue;
-          } else if (s.axis !== undefined) {
-            const sigAlongX = Boolean(s.axis);
-            const carAlongX = Math.abs(sinY) > Math.abs(cosY);
-            if (sigAlongX !== carAlongX) continue;
-          }
+        if (fwd >= 4.0 && fwd <= 20.0 && Math.abs(lat) < 6.5) {
           const phase = s.phase || getSignalPhase(s.key, undefined, s.axis ? 'ew' : 'ns');
           if (phase === 'red') {
-            bestRedFwd = fwd;
+            const stopDist = Math.max(0, fwd - 4.5);
+            const redBrakeSpeed = Math.min(targetFsdSpeed, stopDist * 0.95);
+            targetFsdSpeed = Math.min(targetFsdSpeed, redBrakeSpeed);
+            if (stopDist < 1.8 || targetFsdSpeed < this.speed - 0.5) redSignalBraking = true;
+            if (stopDist < 1.8) {
+              this.speed = Math.max(0, this.speed - 30.0 * dt);
+              if (this.speed < 0.6) { this.speed = 0; }
+            }
+            break;
           }
-        }
-      }
-      if (bestRedFwd < Infinity) {
-        const stopDist = Math.max(0, bestRedFwd - 7.5);
-        const redBrakeSpeed = Math.min(targetFsdSpeed, stopDist * 0.85);
-        targetFsdSpeed = Math.min(targetFsdSpeed, redBrakeSpeed);
-        if (stopDist < 1.8 || targetFsdSpeed < this.speed - 0.5) redSignalBraking = true;
-        if (stopDist < 1.8) {
-          redSignalHold = true;
-          this.speed = Math.max(0, this.speed - 30.0 * dt);
-          if (this.speed < 0.6) { this.speed = 0; }
         }
       }
     }
@@ -5621,9 +5492,6 @@ class WorldExplorerApp {
       const accSpd = Math.max(3.0, safeLead + (minClearAhead - 5.5) * 0.88);
       targetFsdSpeed = Math.min(targetFsdSpeed, accSpd);
       throttle = this.speed < targetFsdSpeed ? 1 : -0.55;
-    } else if (redSignalHold) {
-      throttle = 0;
-      handbrake = true;
     } else {
       throttle = this.speed < targetFsdSpeed ? 1 : -0.45;
     }
@@ -5649,8 +5517,8 @@ class WorldExplorerApp {
       f.anchorZ = this.pos.z;
       f.noProgressT = 0;
       f.unstickTries = 0;
-    } else if (minClearAhead >= 22.0 && !redSignalHold) {
-      f.noProgressT = (f.noProgressT || 0) + dt; // queuing behind traffic or waiting at red light is not being stuck
+    } else if (minClearAhead >= 22.0) {
+      f.noProgressT = (f.noProgressT || 0) + dt; // queuing behind traffic is not being stuck
     }
     if (f.unstickTries >= 3 || f.noProgressT > 20.0) {
       this._fsdBraking = true;
@@ -5776,21 +5644,13 @@ class WorldExplorerApp {
       const su = this.horizonSkirtMesh.material?.uniforms;
       if (su) {
         if (su.uCamPos) su.uCamPos.value.copy(this.camera.position);
-        const skyU = this.skyDome?.uniforms;
         if (su.uHorizonColor) {
-          const hazeCol = skyU?.uHazeColor?.value;
-          if (hazeCol && (skyU?.uHaze?.value ?? 0) > 0) {
+          const hazeCol = this.skyDome?.uniforms?.uHazeColor?.value;
+          if (hazeCol && (this.skyDome?.uniforms?.uHaze?.value ?? 0) > 0) {
             su.uHorizonColor.value.copy(hazeCol);
           } else {
             su.uHorizonColor.value.copy(SURFACE_UNIFORMS.uSkyHorizon.value).convertLinearToSRGB();
           }
-        }
-        if (skyU) {
-          if (su.uGlow && skyU.uGlow) su.uGlow.value = skyU.uGlow.value;
-          if (su.uSunDir && skyU.uSunDir) su.uSunDir.value.copy(skyU.uSunDir.value);
-          if (su.uCityGlow && skyU.uCityGlow) su.uCityGlow.value = skyU.uCityGlow.value;
-          if (su.uFogMix && skyU.uFogMix) su.uFogMix.value = skyU.uFogMix.value;
-          if (su.uFogColor && skyU.uFogColor) su.uFogColor.value.copy(skyU.uFogColor.value);
         }
         if (su.uFogDensity) su.uFogDensity.value = this.scene.fog?.density ?? 0.00011;
         if (su.uSunIntensity) su.uSunIntensity.value = SURFACE_UNIFORMS.uLightLevel.value;
